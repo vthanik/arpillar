@@ -1,0 +1,367 @@
+# Stage 1 of the two-stage render seam: the ARD (Analysis Results Data) stage.
+#
+# `build_ard(con, object)` turns a configured S7 `object` into a 'cards' ARD --
+# a `card` tibble -- and NOTHING downstream (no wide pivot, no display shaping).
+# The display stage (decimals, cutoffs, level relabels, Total synthesis, the
+# tabular/ggplot render) is a SEPARATE later slice keyed on display options, so
+# a display-only edit never re-runs this collect + ARD composition.
+#
+# The seam is roles-only: an `object` carries an ordered list of `role`s, each a
+# named `slot` with ordered `data_item`s. This stage reads three slots:
+#   * "treatment" (a.k.a. "group") -- the single by-arm split variable.
+#   * "summarize" -- an ORDERED mix of measure + category items; measures get
+#     ard_summary stats, categories get ard_tabulate n/percent.
+#   * "population" is expressed as `object@filters` (a structured filter list),
+#     scoping which rows enter the ARD; the categorical percent BASE is the
+#     population N per arm, so the (N=) header and the % denominator agree under
+#     missingness.
+#
+# Column visibility (hardening report section 5.2): only the columns the roles
+# and filters name are pulled from DuckDB -- never the whole dataset.
+#
+# Cache key (documented here; the cache itself lands with the display stage):
+# the ARD is a pure function of
+#   dataset + filters + roles(slots + item order + item names) + group(arm var).
+# Two objects with the same tuple produce byte-identical ARDs, so a memoizer
+# keyed on that tuple is sound.
+
+# ---- build_ard ------------------------------------------------------------
+
+#' Compose an Analysis Results Data frame for an output
+#'
+#' The first stage of the render seam: given a catalog and a configured
+#' [object], pull only the needed columns of the filtered population from DuckDB
+#' and compose a 'cards' ARD keyed to the object's `type`. The result is a
+#' `card` tibble -- the stable, display-agnostic input to the later display /
+#' render stage.
+#'
+#' @details
+#' **Roles-only.** The object's configuration lives entirely in its ordered
+#' `roles`. A `"treatment"` (or `"group"`) role names the single by-arm split; a
+#' `"summarize"` role holds an ordered mix of measure and category `data_item`s;
+#' `object@filters` scopes the population.
+#'
+#' **Population-N percent base.** Categorical percentages use the population N
+#' per arm as the denominator (via cards' `denominator = <data frame>`), so a
+#' subject with a missing category value still counts in the arm N. The `(N=)`
+#' header and the `%` denominator therefore agree under missingness.
+#'
+#' **Order preserved.** The stacked ARD lists variables in the exact order the
+#' `"summarize"` role gives them (measures and categories interleaved as
+#' configured).
+#'
+#' **Cache key.** The ARD is a pure function of dataset + filters + roles + group
+#' arm. A caller may memoize on that tuple; the ARD does not depend on any
+#' display option.
+#'
+#' @param con *The catalog.* `<catalog>: required`. From [engine_open()].
+#' @param object *A configured output.* `<object>: required`. Must bind a
+#'   `dataset`, expose a single-item `"treatment"`/`"group"` role, and (for
+#'   `type = "summary"`) a `"summarize"` role or (for `type = "crosstab"`) a
+#'   `"row"`/`"summarize"` category role.
+#'
+#' @return *`<card>`.* A 'cards' ARD tibble (class `card`): one row per
+#'   variable x arm x statistic, ready for the display stage.
+#'
+#' @examples
+#' # ---- Example 1: a demographics-style summary ARD ----
+#' #
+#' # AGE (a measure) contributes mean/sd/median/...; SEX (a category) contributes
+#' # n and percent, both split by the treatment arm. The percent base is the
+#' # arm's population N.
+#' df <- data.frame(
+#'   USUBJID = sprintf("S%02d", 1:6),
+#'   TRT01P = c("A", "B", "A", "B", "A", "B"),
+#'   AGE = c(30, 40, 50, 60, 55, 33),
+#'   SEX = c("M", "F", "M", "F", "F", "M"),
+#'   stringsAsFactors = FALSE
+#' )
+#' pq <- tempfile(fileext = ".parquet")
+#' nanoparquet::write_parquet(df, pq)
+#' con <- engine_open()
+#' register_dataset(con, "ADSL", pq)
+#' obj <- object(
+#'   id = "t1", type = "summary", dataset = "ADSL",
+#'   roles = list(
+#'     role(slot = "treatment", items = list(data_item(name = "TRT01P"))),
+#'     role(slot = "summarize", items = list(
+#'       data_item(name = "AGE", role_type = "measure"),
+#'       data_item(name = "SEX", role_type = "category")
+#'     ))
+#'   )
+#' )
+#' ard <- build_ard(con, obj)
+#' unique(ard$variable)
+#' engine_close(con)
+#'
+#' @seealso [collect_data()] for the pushed-down pull this stage builds on;
+#'   [object] for the configuration it reads.
+#' @export
+build_ard <- function(con, object) {
+  .check_catalog(con)
+  .check_object(object)
+
+  arm <- .arm_var(object)
+  items <- .summarize_items(object)
+  vars <- vapply(items, function(it) it@name, character(1))
+
+  # Column visibility: pull only the arm + summarize columns, scoped by the
+  # population filters. Nothing else leaves DuckDB.
+  needed <- unique(c(arm, vars))
+  data <- .collect_filtered(con, object@dataset, needed, object@filters)
+  .require_present(needed, names(data), object@dataset)
+
+  ard <- switch(
+    object@type,
+    summary = .ard_summary(data, items, arm),
+    crosstab = .ard_crosstab(data, items, arm),
+    cli::cli_abort(
+      c(
+        "Cannot build an ARD for this output.",
+        "x" = "Unsupported {.arg type} {.val {object@type}}.",
+        "i" = "This stage handles {.val summary} and {.val crosstab}."
+      ),
+      class = "arpillar_error_input",
+      call = rlang::caller_env()
+    )
+  )
+  ard
+}
+
+# ---- type legs ------------------------------------------------------------
+
+#' Stack per-item ARDs for a summary output, preserving item order.
+#'
+#' Each summarize item becomes one inner cards call: a measure -> `ard_summary`
+#' (default continuous stat set), a category -> `ard_tabulate` with the
+#' population data frame as the denominator (so the percent base is the arm's
+#' population N, not the non-missing count). `ard_stack(.by = arm)` splits every
+#' call by the treatment arm AND preserves the calls' appearance order.
+#' @noRd
+.ard_summary <- function(data, items, arm) {
+  quos <- lapply(items, function(it) .item_call(it, data))
+  .stack_by_arm(data, quos, arm)
+}
+
+#' A 2-way categorical crosstab: the row category x the treatment arm.
+#'
+#' Same population-N percent base as the summary categorical leg. The row
+#' variable is the first (and here only) summarize category item.
+#' @noRd
+.ard_crosstab <- function(data, items, arm) {
+  cats <- Filter(function(it) it@role_type == "category", items)
+  if (length(cats) == 0L) {
+    cli::cli_abort(
+      c(
+        "Cannot build a crosstab ARD.",
+        "x" = "A crosstab needs at least one category variable to tabulate.",
+        "i" = "Add a {.val category} item to the summarize role."
+      ),
+      class = "arpillar_error_input",
+      call = rlang::caller_env()
+    )
+  }
+  quos <- lapply(cats, function(it) .tabulate_call(it, data))
+  .stack_by_arm(data, quos, arm)
+}
+
+# ---- cards call builders --------------------------------------------------
+#
+# cards' `ard_stack` captures its `...` UNEVALUATED (`enquos`), requires each to
+# be a simple call, extracts the call args, and re-runs the call itself with
+# `data`/`by` injected. So each inner call must be handed over as an unevaluated
+# quosure -- NOT a pre-evaluated ARD (evaluating `ard_summary()` here would
+# error: no `data`). We inline the variable name and (for tabulate) the
+# population frame into the quosure so `ard_stack` re-invokes the call with them.
+
+#' Build the inner cards quosure for one summarize item (measure or category).
+#' @noRd
+.item_call <- function(it, data) {
+  if (it@role_type == "measure") {
+    return(.summary_call(it))
+  }
+  .tabulate_call(it, data)
+}
+
+#' An `ard_summary` inner quosure over one measure variable.
+#'
+#' Uses the package default continuous stat set (N, mean, sd, median, p25, p75,
+#' min, max) via `continuous_summary_fns()`; the display stage selects which to
+#' show. `na.rm` is implicit in the cards defaults. The variable name is inlined
+#' so the quosure carries no free symbol.
+#' @noRd
+.summary_call <- function(it) {
+  rlang::quo(cards::ard_summary(variables = !!it@name))
+}
+
+#' An `ard_tabulate` inner quosure over one category variable, POPULATION-N based.
+#'
+#' `denominator = !!data` inlines the whole (already filtered) population frame
+#' as the base; under `ard_stack(.by = arm)` cards splits that frame by the same
+#' arm, so N is the arm's population count and the percent rebases to n / arm_N
+#' -- correct under missingness (a subject with a missing level still counts in
+#' the arm N).
+#' @noRd
+.tabulate_call <- function(it, data) {
+  rlang::quo(cards::ard_tabulate(variables = !!it@name, denominator = !!data))
+}
+
+#' Stack a list of inner cards quosures, split by the treatment arm.
+#'
+#' `ard_stack` preserves the quosures' appearance order and grafts the `.by`
+#' grouping onto each; the returned object is a `card` tibble.
+#' @noRd
+.stack_by_arm <- function(data, quos, arm) {
+  rlang::inject(cards::ard_stack(data, !!!quos, .by = rlang::sym(arm)))
+}
+
+# ---- role extraction ------------------------------------------------------
+
+#' The single treatment/group arm variable, or abort.
+#'
+#' Accepts a slot named "treatment" or "group"; requires exactly one item.
+#' @noRd
+.arm_var <- function(object) {
+  r <- .find_role(object, c("treatment", "group"))
+  if (is.null(r)) {
+    cli::cli_abort(
+      c(
+        "Cannot build an ARD.",
+        "x" = "The output has no {.val treatment} (or {.val group}) role.",
+        "i" = "Add a role naming the by-arm split variable."
+      ),
+      class = "arpillar_error_input",
+      call = rlang::caller_env(2L)
+    )
+  }
+  if (length(r@items) != 1L) {
+    cli::cli_abort(
+      c(
+        "Cannot build an ARD.",
+        "x" = "The {.val treatment} role must hold exactly one variable.",
+        "i" = "It currently holds {length(r@items)}."
+      ),
+      class = "arpillar_error_input",
+      call = rlang::caller_env(2L)
+    )
+  }
+  r@items[[1L]]@name
+}
+
+#' The ordered summarize items, or abort when the role is empty/absent.
+#' @noRd
+.summarize_items <- function(object) {
+  r <- .find_role(object, c("summarize", "row"))
+  if (is.null(r) || length(r@items) == 0L) {
+    cli::cli_abort(
+      c(
+        "Cannot build an ARD.",
+        "x" = "The output has no {.val summarize} role with any variable.",
+        "i" = "Add the measure / category variables to summarize."
+      ),
+      class = "arpillar_error_input",
+      call = rlang::caller_env(2L)
+    )
+  }
+  r@items
+}
+
+#' First role whose slot matches any of `slots`, or NULL.
+#' @noRd
+.find_role <- function(object, slots) {
+  for (r in object@roles) {
+    if (r@slot %in% slots) {
+      return(r)
+    }
+  }
+  NULL
+}
+
+# ---- filtered pull --------------------------------------------------------
+
+#' Pull only `columns` of `dataset`, scoped by a structured filter list.
+#'
+#' Reuses the slice-1b projection + the slice-1b `.filter_sql` compiler so the
+#' population filter is pushed into DuckDB (no client-side subset). An empty or
+#' all-dropped filter set pulls every row of the projection.
+#' @noRd
+.collect_filtered <- function(
+  con,
+  dataset,
+  columns,
+  filters,
+  library = "WORK"
+) {
+  entry <- .require_entry(con, dataset, library)
+  dbcon <- con@con
+  qview <- DBI::dbQuoteIdentifier(dbcon, entry$view_name)
+  select <- .projection_sql(
+    dbcon,
+    entry$view_name,
+    columns,
+    rlang::caller_env()
+  )
+  known <- DBI::dbGetQuery(
+    dbcon,
+    paste0("DESCRIBE SELECT * FROM ", qview)
+  )$column_name
+  where <- .filter_sql(filters %||% list(), known, dbcon)
+  sql <- paste0("SELECT ", select, " FROM ", qview)
+  if (nzchar(where)) {
+    sql <- paste0(sql, " WHERE ", where)
+  }
+  DBI::dbGetQuery(dbcon, sql)
+}
+
+# `%||%` is imported package-wide from rlang (see arpillar-package.R).
+
+# ---- guards ---------------------------------------------------------------
+
+#' Abort unless `x` is an `object` with a bound dataset.
+#' @noRd
+.check_object <- function(x) {
+  if (!S7::S7_inherits(x, object)) {
+    cli::cli_abort(
+      c(
+        "{.arg object} must be an {.cls object}.",
+        "x" = "You supplied {.obj_type_friendly {x}}."
+      ),
+      class = "arpillar_error_input",
+      call = rlang::caller_env(2L)
+    )
+  }
+  if (!nzchar(x@dataset)) {
+    cli::cli_abort(
+      c(
+        "Cannot build an ARD.",
+        "x" = "The {.cls object} names no {.arg dataset}.",
+        "i" = "Bind the output to a registered dataset first."
+      ),
+      class = "arpillar_error_input",
+      call = rlang::caller_env(2L)
+    )
+  }
+  invisible(x)
+}
+
+#' Abort when a role names a column absent from the collected frame.
+#'
+#' The projection pull already rejects an unknown column, but a filter or role
+#' item can name a column the projection did not request; this is the belt-and-
+#' suspenders check that every role variable actually arrived.
+#' @noRd
+.require_present <- function(needed, present, dataset) {
+  missing <- setdiff(needed, present)
+  if (length(missing) > 0L) {
+    cli::cli_abort(
+      c(
+        "Cannot build an ARD.",
+        "x" = "{cli::qty(missing)}Variable{?s} {.val {missing}} {?is/are} not in {.val {dataset}}.",
+        "i" = "Check the role variable names against the dataset."
+      ),
+      class = "arpillar_error_input",
+      call = rlang::caller_env(2L)
+    )
+  }
+  invisible(needed)
+}
