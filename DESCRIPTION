@@ -24,6 +24,7 @@ Imports:
     survival,
     tabular
 Suggests:
+    callr,
     nanoparquet,
     testthat (>= 3.0.0),
     vdiffr,
