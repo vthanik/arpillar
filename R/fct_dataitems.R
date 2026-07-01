@@ -1,0 +1,556 @@
+# Lazy, pushed-down column introspection over a registered dataset's view.
+#
+# Every helper here is metadata-only or a pushed-down aggregate query -- none
+# pulls a full column into R (the audit flagged the predecessor's
+# `column_precision` as the one helper that did; here it pushes a
+# MAX(length(split_part(...))) probe into DuckDB instead). All identifiers go
+# through `DBI::dbQuoteIdentifier` and all literals through
+# `DBI::dbQuoteLiteral`, so a malicious column name or filter value cannot
+# inject SQL.
+
+# ---- data_items -----------------------------------------------------------
+
+#' Classify a dataset's columns (metadata only)
+#'
+#' Reads a registered dataset's column types from DuckDB's `DESCRIBE` -- no data
+#' is scanned -- and classifies each column for the role surface: a numeric SQL
+#' type becomes `"measure"`, a date/time type `"date"`, everything else
+#' `"category"`. Distinct counts are deliberately NOT computed here (they stay
+#' lazy, filled on demand by [distinct_values()] only for the columns a picker
+#' opens).
+#'
+#' @param con *The catalog.* `<catalog>: required`. From [engine_open()].
+#' @param name *Dataset name.* `<character(1)>: required`. As listed by
+#'   [catalog_grid()].
+#' @param library *Library node.* `<character(1)>: default "WORK"`.
+#'
+#' @return *`<data.frame>`.* One row per column: `name`, `type`
+#'   (`"measure"`/`"category"`/`"date"`), `sql_type` (the raw DuckDB type), and
+#'   `label` (`NA` -- reserved for a metadata pass, kept in the contract now).
+#'
+#' @examples
+#' # ---- Example 1: classify a small clinical frame ----
+#' #
+#' # Numeric columns become measures, the date becomes a date, the rest
+#' # categories.
+#' df <- data.frame(
+#'   USUBJID = c("S1", "S2"),
+#'   TRT01P = c("A", "B"),
+#'   AGE = c(34L, 56L),
+#'   AVAL = c(1.5, 2.5),
+#'   RFSTDTC = as.Date(c("2020-01-01", "2020-02-01"))
+#' )
+#' pq <- tempfile(fileext = ".parquet")
+#' nanoparquet::write_parquet(df, pq)
+#' con <- engine_open()
+#' register_dataset(con, "ADSL", pq)
+#' data_items(con, "ADSL")[, c("name", "type", "sql_type")]
+#' engine_close(con)
+#'
+#' @seealso [distinct_values()] for the lazy value query; [detect_structure()]
+#'   for the ADaM structure heuristic.
+#' @export
+data_items <- function(con, name, library = "WORK") {
+  .check_catalog(con)
+  view <- .require_entry(con, name, library)$view_name
+  qview <- DBI::dbQuoteIdentifier(con@con, view)
+  desc <- DBI::dbGetQuery(con@con, paste0("DESCRIBE SELECT * FROM ", qview))
+  sql_type <- desc$column_type
+  type <- vapply(sql_type, .classify_type, character(1))
+  data.frame(
+    name = desc$column_name,
+    type = type,
+    sql_type = sql_type,
+    label = NA_character_,
+    stringsAsFactors = FALSE
+  )
+}
+
+# ---- distinct_values ------------------------------------------------------
+
+#' Distinct values of a column (pushed down)
+#'
+#' A pushed-down `SELECT DISTINCT ... LIMIT` over the dataset's view -- the whole
+#' column is never read into R. Populates a value picker (e.g. `PARAMCD`
+#' choices) lazily.
+#'
+#' @param con *The catalog.* `<catalog>: required`. From [engine_open()].
+#' @param name *Dataset name.* `<character(1)>: required`. As listed by
+#'   [catalog_grid()].
+#' @param column *Column to enumerate.* `<character(1)>: required`. Must exist.
+#' @param limit *Value cap.* `<integer(1)>: default 100L`. At most this many
+#'   distinct values come back.
+#' @param library *Library node.* `<character(1)>: default "WORK"`.
+#'
+#' @return *`<character>`.* The sorted distinct non-`NA` values, as character;
+#'   `character(0)` when the column is all-missing.
+#'
+#' @examples
+#' # ---- Example 1: enumerate a parameter column ----
+#' #
+#' # Duplicated values collapse; the result is sorted and capped by `limit`.
+#' df <- data.frame(PARAMCD = c("SYSBP", "DIABP", "SYSBP", "PULSE"))
+#' pq <- tempfile(fileext = ".parquet")
+#' nanoparquet::write_parquet(df, pq)
+#' con <- engine_open()
+#' register_dataset(con, "ADVS", pq)
+#' distinct_values(con, "ADVS", "PARAMCD")
+#' engine_close(con)
+#'
+#' @seealso [value_counts()] for per-value counts.
+#' @export
+distinct_values <- function(con, name, column, limit = 100L, library = "WORK") {
+  .check_catalog(con)
+  entry <- .require_entry(con, name, library)
+  .require_column(con@con, entry$view_name, column, rlang::caller_env())
+  qview <- DBI::dbQuoteIdentifier(con@con, entry$view_name)
+  qcol <- DBI::dbQuoteIdentifier(con@con, column)
+  qlim <- DBI::dbQuoteLiteral(con@con, as.integer(limit))
+  sql <- paste0(
+    "SELECT DISTINCT ",
+    qcol,
+    " AS v FROM ",
+    qview,
+    " WHERE ",
+    qcol,
+    " IS NOT NULL ORDER BY ",
+    qcol,
+    " LIMIT ",
+    qlim
+  )
+  as.character(DBI::dbGetQuery(con@con, sql)$v)
+}
+
+# ---- value_counts ---------------------------------------------------------
+
+#' Per-value row counts of a column (pushed down)
+#'
+#' A pushed-down `COUNT(*) ... GROUP BY` over the dataset's view -- no rows are
+#' materialized. Drives a "sort levels by frequency" order in the level editor.
+#'
+#' @param con *The catalog.* `<catalog>: required`. From [engine_open()].
+#' @param name *Dataset name.* `<character(1)>: required`. As listed by
+#'   [catalog_grid()].
+#' @param column *Column to count.* `<character(1)>: required`. Must exist.
+#' @param library *Library node.* `<character(1)>: default "WORK"`.
+#'
+#' @return *`<integer>`.* A named integer vector `c(<value> = <count>)`, ordered
+#'   by descending count then value; `integer(0)` when the column is all-missing.
+#'
+#' @examples
+#' # ---- Example 1: frequency of each level ----
+#' #
+#' # WHITE is most frequent, so it sorts first.
+#' df <- data.frame(RACE = c("WHITE", "WHITE", "ASIAN", "WHITE", "BLACK"))
+#' pq <- tempfile(fileext = ".parquet")
+#' nanoparquet::write_parquet(df, pq)
+#' con <- engine_open()
+#' register_dataset(con, "ADSL", pq)
+#' value_counts(con, "ADSL", "RACE")
+#' engine_close(con)
+#'
+#' @seealso [distinct_values()] for the unsorted value set.
+#' @export
+value_counts <- function(con, name, column, library = "WORK") {
+  .check_catalog(con)
+  entry <- .require_entry(con, name, library)
+  .require_column(con@con, entry$view_name, column, rlang::caller_env())
+  qview <- DBI::dbQuoteIdentifier(con@con, entry$view_name)
+  qcol <- DBI::dbQuoteIdentifier(con@con, column)
+  sql <- paste0(
+    "SELECT ",
+    qcol,
+    " AS v, COUNT(*) AS n FROM ",
+    qview,
+    " WHERE ",
+    qcol,
+    " IS NOT NULL GROUP BY ",
+    qcol,
+    " ORDER BY n DESC, ",
+    qcol
+  )
+  res <- DBI::dbGetQuery(con@con, sql)
+  stats::setNames(as.integer(res$n), as.character(res$v))
+}
+
+# ---- filter_count ---------------------------------------------------------
+
+#' Row count after applying structured filters (pushed down)
+#'
+#' Compiles a structured filter list to an injection-safe `WHERE` fragment and
+#' returns `SELECT count(*)` after applying it -- a single pushed-down aggregate,
+#' no rows read. Drives the live "matches N of M rows" badge as a filter is
+#' built. An unknown or empty predicate is dropped (not an error), so a
+#' half-built filter counts as if that clause were absent.
+#'
+#' @param con *The catalog.* `<catalog>: required`. From [engine_open()].
+#' @param name *Dataset name.* `<character(1)>: required`. As listed by
+#'   [catalog_grid()].
+#' @param filters *Structured filters.* `<list>: required`. A list of predicates,
+#'   each `list(column=, op=, value=)`. Supported `op`: `"=="`, `"!="`, `"%in%"`,
+#'   `">"`, `"<"`, `">="`, `"<="`, `"is.na"`. Predicates are ANDed; a predicate
+#'   with an unknown column, unknown op, or missing value is dropped.
+#' @param library *Library node.* `<character(1)>: default "WORK"`.
+#'
+#' @return *`<list>`.* `list(matched = <integer(1)>, total = <integer(1)>)`.
+#'
+#' @examples
+#' # ---- Example 1: count how many rows a filter keeps ----
+#' #
+#' # Two of the five subjects are female.
+#' df <- data.frame(USUBJID = sprintf("S%02d", 1:5), SEX = c("M", "F", "M", "F", "M"))
+#' pq <- tempfile(fileext = ".parquet")
+#' nanoparquet::write_parquet(df, pq)
+#' con <- engine_open()
+#' register_dataset(con, "ADSL", pq)
+#' filter_count(con, "ADSL", list(list(column = "SEX", op = "==", value = "F")))
+#' engine_close(con)
+#'
+#' @seealso [value_counts()] for the categorical choices a filter offers.
+#' @export
+filter_count <- function(con, name, filters = list(), library = "WORK") {
+  .check_catalog(con)
+  entry <- .require_entry(con, name, library)
+  qview <- DBI::dbQuoteIdentifier(con@con, entry$view_name)
+  total <- DBI::dbGetQuery(
+    con@con,
+    paste0("SELECT count(*) AS n FROM ", qview)
+  )$n
+  known <- DBI::dbGetQuery(
+    con@con,
+    paste0("DESCRIBE SELECT * FROM ", qview)
+  )$column_name
+  where <- .filter_sql(filters, known, con@con)
+  matched <- if (nzchar(where)) {
+    DBI::dbGetQuery(
+      con@con,
+      paste0("SELECT count(*) AS n FROM ", qview, " WHERE ", where)
+    )$n
+  } else {
+    total
+  }
+  list(matched = as.integer(matched), total = as.integer(total))
+}
+
+# ---- column_precision -----------------------------------------------------
+
+#' Decimal precision of a numeric column (pushed down)
+#'
+#' The maximum number of decimal places the values of `column` actually use,
+#' computed ENTIRELY in DuckDB -- `MAX(length(split_part(CAST(col AS VARCHAR),
+#' '.', 2)))` over the view. The full column is never pulled into R (this is the
+#' deliberate fix for the predecessor helper that did a `SELECT <col>` with no
+#' aggregation and materialized the whole column). A non-numeric or absent column
+#' returns `0L`.
+#'
+#' @details
+#' **Pushed down, always.** Precision is an aggregate over the view; only the
+#' single scalar result crosses back into R, regardless of the column's length.
+#' This is what lets the decimals box seed instantly on wide or tall data.
+#'
+#' @param con *The catalog.* `<catalog>: required`. From [engine_open()].
+#' @param name *Dataset name.* `<character(1)>: required`. As listed by
+#'   [catalog_grid()].
+#' @param column *Column to inspect.* `<character(1)>: required`.
+#' @param library *Library node.* `<character(1)>: default "WORK"`.
+#'
+#' @return *`<integer(1)>`.* Max decimal places observed; `0L` when the column is
+#'   absent, non-numeric, or all-integer.
+#'
+#' @examples
+#' # ---- Example 1: precision of integer vs floating columns ----
+#' #
+#' # AGE is whole numbers (0 decimals); AVAL carries up to three.
+#' df <- data.frame(AGE = c(70L, 72L, 68L), AVAL = c(1.5, 2.555, 3.0))
+#' pq <- tempfile(fileext = ".parquet")
+#' nanoparquet::write_parquet(df, pq)
+#' con <- engine_open()
+#' register_dataset(con, "ADVS", pq)
+#' column_precision(con, "ADVS", "AGE")
+#' column_precision(con, "ADVS", "AVAL")
+#'
+#' # ---- Example 2: a non-numeric or absent column returns 0 ----
+#' #
+#' # Total: a character column and a missing column both return 0L, so the
+#' # caller needs no presence/type guard.
+#' column_precision(con, "ADVS", "AGE")
+#' column_precision(con, "ADVS", "NOPE")
+#' engine_close(con)
+#'
+#' @seealso [data_items()] for the type classification that gates numeric use.
+#' @export
+column_precision <- function(con, name, column, library = "WORK") {
+  .check_catalog(con)
+  entry <- .require_entry(con, name, library)
+  qview <- DBI::dbQuoteIdentifier(con@con, entry$view_name)
+  desc <- DBI::dbGetQuery(con@con, paste0("DESCRIBE SELECT * FROM ", qview))
+  i <- match(column, desc$column_name)
+  if (is.na(i) || !.is_numeric_type(desc$column_type[[i]])) {
+    return(0L)
+  }
+  qcol <- DBI::dbQuoteIdentifier(con@con, column)
+  # Pushed-down decimal-place probe: cast to text, take the fractional part
+  # after the '.', measure its length, keep the max. Only the scalar returns.
+  sql <- paste0(
+    "SELECT COALESCE(MAX(length(split_part(CAST(",
+    qcol,
+    " AS VARCHAR), '.', 2))), 0) AS p FROM ",
+    qview
+  )
+  as.integer(DBI::dbGetQuery(con@con, sql)$p)
+}
+
+# ---- structure heuristic --------------------------------------------------
+
+#' Classify a dataset's ADaM structure (name-only heuristic)
+#'
+#' A deliberately lightweight classifier keyed on COLUMN NAMES (never data
+#' values), sorting a dataset into one of four structures so the report builder
+#' can adapt its role surface. `ADSL` (or a subject-key-only frame) is
+#' `"subject"`; a `PARAMCD` column marks `"bds"`; a `*TERM` / `*DECOD` column
+#' marks `"occurrence"`; everything else is `"generic"`.
+#'
+#' @details
+#' **Heuristic, with an escape hatch.** This is a name-based guess and can be
+#' wrong -- a non-ADaM frame carrying a stray `PARAMCD` reads as BDS. Pass
+#' `override` (the builder's structure pill) to force any valid value; a valid
+#' override always wins.
+#'
+#' @param con *The catalog.* `<catalog>: required`. From [engine_open()].
+#' @param name *Dataset name.* `<character(1)>: required`. As listed by
+#'   [catalog_grid()]. Used both to read columns and as a weak tie-breaker
+#'   (an `ADSL` name forces `"subject"`).
+#' @param override *Forced structure.* `<character(1)> | NULL: default NULL`. One
+#'   of `"subject"`, `"bds"`, `"occurrence"`, `"generic"`. **Wins** over the
+#'   heuristic when valid; anything else is ignored.
+#' @param library *Library node.* `<character(1)>: default "WORK"`.
+#'
+#' @return *`<character(1)>`.* One of `"subject"`, `"bds"`, `"occurrence"`,
+#'   `"generic"`.
+#'
+#' @examples
+#' # ---- Example 1: an ADSL is subject-level, a PARAMCD frame is BDS ----
+#' #
+#' # Classification is structural (named columns), never value-sniffed.
+#' adsl <- data.frame(USUBJID = "S1", AGE = 40, SEX = "M")
+#' advs <- data.frame(USUBJID = "S1", PARAMCD = "SYSBP", AVAL = 120)
+#' p1 <- tempfile(fileext = ".parquet")
+#' p2 <- tempfile(fileext = ".parquet")
+#' nanoparquet::write_parquet(adsl, p1)
+#' nanoparquet::write_parquet(advs, p2)
+#' con <- engine_open()
+#' register_dataset(con, "ADSL", p1)
+#' register_dataset(con, "ADVS", p2)
+#' detect_structure(con, "ADSL")
+#' detect_structure(con, "ADVS")
+#'
+#' # ---- Example 2: the override pill wins ----
+#' #
+#' # A valid override forces the structure regardless of the heuristic.
+#' detect_structure(con, "ADSL", override = "bds")
+#' engine_close(con)
+#'
+#' @seealso [is_bds()] for the boolean shorthand.
+#' @export
+detect_structure <- function(con, name, override = NULL, library = "WORK") {
+  .check_catalog(con)
+  valid <- c("subject", "bds", "occurrence", "generic")
+  if (!is.null(override) && length(override) == 1L && override %in% valid) {
+    return(override)
+  }
+  items <- data_items(con, name, library)
+  cols <- toupper(items$name)
+  nm <- toupper(name)
+
+  # ADSL is subject-level by CDISC definition -- it never reads as BDS or
+  # occurrence even if a stray topic column rides along.
+  if (nm == "ADSL") {
+    return("subject")
+  }
+  if ("PARAMCD" %in% cols) {
+    return("bds")
+  }
+  if (any(grepl("(TERM|DECOD)$", cols))) {
+    return("occurrence")
+  }
+  if (any(c("USUBJID", "SUBJID") %in% cols)) {
+    return("subject")
+  }
+  "generic"
+}
+
+#' Is a dataset BDS-shaped?
+#'
+#' Boolean shorthand over [detect_structure()]: `TRUE` when the dataset
+#' classifies as `"bds"`. The builder uses it to decide whether to offer a
+#' by-parameter summary.
+#'
+#' @inheritParams detect_structure
+#'
+#' @return *`<logical(1)>`.* `TRUE` when [detect_structure()] returns `"bds"`.
+#'
+#' @examples
+#' # ---- Example 1: a PARAMCD frame is BDS, an ADSL is not ----
+#' #
+#' # Structural detection: the parameter spine marks BDS.
+#' advs <- data.frame(USUBJID = "S1", PARAMCD = "SYSBP", AVAL = 120)
+#' adsl <- data.frame(USUBJID = "S1", AGE = 40)
+#' p1 <- tempfile(fileext = ".parquet")
+#' p2 <- tempfile(fileext = ".parquet")
+#' nanoparquet::write_parquet(advs, p1)
+#' nanoparquet::write_parquet(adsl, p2)
+#' con <- engine_open()
+#' register_dataset(con, "ADVS", p1)
+#' register_dataset(con, "ADSL", p2)
+#' is_bds(con, "ADVS")
+#' is_bds(con, "ADSL")
+#' engine_close(con)
+#'
+#' @seealso [detect_structure()] for the full classifier and the override.
+#' @export
+is_bds <- function(con, name, override = NULL, library = "WORK") {
+  identical(
+    detect_structure(con, name, override = override, library = library),
+    "bds"
+  )
+}
+
+# ---- internals: filter compiler -------------------------------------------
+
+#' Compile a structured filter list to an injection-safe WHERE fragment.
+#'
+#' Each predicate is `list(column=, op=, value=)`. Identifiers are quoted with
+#' `dbQuoteIdentifier`, values with `dbQuoteLiteral`, so nothing user-supplied is
+#' pasted raw into SQL. Drop-tolerant: a predicate with an unknown column, a
+#' missing/unknown op, or (for value ops) no value is skipped rather than erroring
+#' -- a half-built filter simply omits that clause. Returns "" when nothing
+#' compiles.
+#' @noRd
+.filter_sql <- function(filters, known_cols, dbcon) {
+  if (length(filters) == 0L) {
+    return("")
+  }
+  clauses <- vapply(
+    filters,
+    function(f) .filter_one(f, known_cols, dbcon),
+    character(1)
+  )
+  clauses <- clauses[nzchar(clauses)]
+  if (length(clauses) == 0L) {
+    return("")
+  }
+  paste(clauses, collapse = " AND ")
+}
+
+#' Compile one predicate; "" when it cannot (drop-tolerant).
+#' @noRd
+.filter_one <- function(f, known_cols, dbcon) {
+  if (!is.list(f) || is.null(f$column) || is.null(f$op)) {
+    return("")
+  }
+  col <- f$column
+  op <- f$op
+  if (!col %in% known_cols) {
+    return("")
+  }
+  qcol <- DBI::dbQuoteIdentifier(dbcon, col)
+
+  # Nullary op: no value needed.
+  if (identical(op, "is.na")) {
+    return(paste0(qcol, " IS NULL"))
+  }
+
+  val <- f$value
+  if (is.null(val) || length(val) == 0L || all(is.na(val))) {
+    return("")
+  }
+
+  if (identical(op, "%in%")) {
+    lits <- vapply(
+      val,
+      function(v) as.character(DBI::dbQuoteLiteral(dbcon, v)),
+      character(1)
+    )
+    return(paste0(qcol, " IN (", paste(lits, collapse = ", "), ")"))
+  }
+
+  sqlop <- switch(
+    op,
+    "==" = "=",
+    "!=" = "<>",
+    ">" = ">",
+    "<" = "<",
+    ">=" = ">=",
+    "<=" = "<=",
+    NULL
+  )
+  if (is.null(sqlop)) {
+    return("")
+  }
+  qval <- DBI::dbQuoteLiteral(dbcon, val[[1L]])
+  paste0(qcol, " ", sqlop, " ", qval)
+}
+
+# ---- internals: type + column guards --------------------------------------
+
+#' Classify a DuckDB SQL type to measure / date / category.
+#' @noRd
+.classify_type <- function(type) {
+  if (.is_numeric_type(type)) {
+    return("measure")
+  }
+  if (.is_temporal_type(type)) {
+    return("date")
+  }
+  "category"
+}
+
+#' Is a DuckDB column type numeric (a measure)?
+#' @noRd
+.is_numeric_type <- function(type) {
+  t <- toupper(type)
+  numeric_types <- c(
+    "TINYINT",
+    "SMALLINT",
+    "INTEGER",
+    "BIGINT",
+    "HUGEINT",
+    "UTINYINT",
+    "USMALLINT",
+    "UINTEGER",
+    "UBIGINT",
+    "UHUGEINT",
+    "FLOAT",
+    "REAL",
+    "DOUBLE"
+  )
+  t %in% numeric_types || grepl("^DECIMAL", t)
+}
+
+#' Is a DuckDB column type a date/time?
+#' @noRd
+.is_temporal_type <- function(type) {
+  t <- toupper(type)
+  grepl("^DATE|^TIME|^TIMESTAMP", t)
+}
+
+#' Abort unless `column` exists in the view.
+#' @noRd
+.require_column <- function(dbcon, view, column, call) {
+  qview <- DBI::dbQuoteIdentifier(dbcon, view)
+  known <- DBI::dbGetQuery(
+    dbcon,
+    paste0("DESCRIBE SELECT * FROM ", qview)
+  )$column_name
+  if (!column %in% known) {
+    cli::cli_abort(
+      c(
+        "Unknown column.",
+        "x" = "{.val {column}} is not in the dataset."
+      ),
+      class = "arpillar_error_input",
+      call = call
+    )
+  }
+  invisible(column)
+}

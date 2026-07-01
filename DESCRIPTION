@@ -11,12 +11,18 @@ License: MIT + file LICENSE
 Encoding: UTF-8
 Roxygen: list(markdown = TRUE)
 Imports:
+    artoo,
     cli,
+    DBI,
+    duckdb,
     jsonlite,
     rlang,
     S7
 Suggests:
+    nanoparquet,
     testthat (>= 3.0.0),
     withr
+Remotes:
+    vthanik/artoo
 Config/testthat/edition: 3
 Config/roxygen2/version: 8.0.0
