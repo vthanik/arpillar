@@ -88,3 +88,62 @@ test_that("grouped box figure matches its vdiffr SVG golden", {
   p <- render_ggplot(con, .golden_fig_object("box"))
   vdiffr::expect_doppelganger("grouped-box", p)
 })
+
+# ---- Kaplan-Meier golden --------------------------------------------------
+
+# A FIXED ADTTE-like fixture -- deterministic times / censoring so the survfit,
+# the step curve, and the at-risk table are stable and hand-checkable. Two arms,
+# a clean separation (Placebo events earlier), a few censored subjects per arm.
+.golden_adtte <- function(dir) {
+  arms <- rep(c("Drug", "Placebo"), each = 12)
+  drug_time <- c(4, 7, 10, 10, 16, 20, 24, 30, 36, 42, 50, 60)
+  placebo_time <- c(2, 5, 6, 8, 11, 14, 18, 22, 27, 33, 40, 48)
+  drug_cnsr <- c(0, 0, 1, 0, 0, 0, 1, 0, 0, 1, 0, 0)
+  placebo_cnsr <- c(0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0)
+  df <- data.frame(
+    TRT01P = arms,
+    AVAL = c(drug_time, placebo_time),
+    CNSR = c(drug_cnsr, placebo_cnsr),
+    stringsAsFactors = FALSE
+  )
+  pq <- file.path(dir, "adtte.parquet")
+  nanoparquet::write_parquet(df, pq)
+  pq
+}
+
+.golden_km_con <- function() {
+  dir <- withr::local_tempdir(.local_envir = parent.frame())
+  pq <- .golden_adtte(dir)
+  con <- engine_open()
+  withr::defer(engine_close(con), envir = parent.frame())
+  register_dataset(con, "ADTTE", pq)
+  con
+}
+
+.golden_km_object <- function() {
+  object(
+    id = "g_km",
+    type = "km",
+    dataset = "ADTTE",
+    title = "Kaplan-Meier of Time to Event",
+    roles = list(
+      role(
+        slot = "time",
+        items = list(data_item(
+          name = "AVAL",
+          label = "Time to Event (days)",
+          role_type = "measure"
+        ))
+      ),
+      role(slot = "censor", items = list(data_item(name = "CNSR"))),
+      role(slot = "group", items = list(data_item(name = "TRT01P")))
+    )
+  )
+}
+
+test_that("kaplan-meier figure matches its vdiffr SVG golden", {
+  skip_if_not_installed("vdiffr")
+  con <- .golden_km_con()
+  p <- render_ggplot(con, .golden_km_object())
+  vdiffr::expect_doppelganger("km-survival", p)
+})

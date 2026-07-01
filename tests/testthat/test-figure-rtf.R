@@ -9,6 +9,8 @@
     AVISIT = rep(c("Week 1", "Week 2"), each = 6),
     TRT01P = rep(c("A", "B"), 6),
     AVAL = c(10, 12, 11, 13, 9, 14, 15, 17, 16, 18, 14, 19),
+    # CNSR: 0 = event, 1 = censored -- carried so the km leg has an event var.
+    CNSR = c(0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1),
     stringsAsFactors = FALSE
   )
   pq <- file.path(dir, "advs.parquet")
@@ -17,6 +19,27 @@
 }
 
 .rtf_fig_object <- function(type) {
+  if (type == "km") {
+    return(object(
+      id = "r_km",
+      type = "km",
+      dataset = "ADVS",
+      title = "Kaplan-Meier of Time to Event",
+      footnotes = "Safety Population.",
+      roles = list(
+        role(
+          slot = "time",
+          items = list(data_item(
+            name = "AVAL",
+            label = "Time",
+            role_type = "measure"
+          ))
+        ),
+        role(slot = "censor", items = list(data_item(name = "CNSR"))),
+        role(slot = "group", items = list(data_item(name = "TRT01P")))
+      )
+    ))
+  }
   object(
     id = paste0("r_", type),
     type = type,
@@ -76,6 +99,61 @@ test_that("the box figure also rasterizes to a valid image-bearing RTF", {
   full <- rawToChar(readBin(out, "raw", file.info(out)$size))
   expect_true(startsWith(full, "{\\rtf1"))
   expect_true(grepl("\\pict", full, fixed = TRUE))
+})
+
+test_that("the km figure (a patchwork) rasterizes to a valid image RTF", {
+  con <- .rtf_fig_con()
+  dir <- withr::local_tempdir()
+  out <- file.path(dir, "km.rtf")
+
+  # A km with risk_table on returns a patchwork; tabular::figure() must accept
+  # it directly (verified: no grob wrap needed) and embed a PNG.
+  ret <- render_figure_rtf(con, .rtf_fig_object("km"), out)
+  expect_identical(ret, out)
+  expect_true(file.exists(out))
+  expect_gt(file.info(out)$size, 0)
+
+  full <- rawToChar(readBin(out, "raw", file.info(out)$size))
+  expect_true(startsWith(full, "{\\rtf1"))
+  expect_true(grepl("\\pict", full, fixed = TRUE))
+  expect_true(grepl("\\pngblip", full, fixed = TRUE))
+})
+
+test_that("the km paper path feeds tabular the same patchwork it screen-builds", {
+  # The round-trip proof for km: intercept tabular::figure to capture the exact
+  # composed patchwork the paper path hands it, then compare that captured
+  # object's underlying patches to what render_ggplot() builds for the same
+  # object. A patchwork's patches index via `[[`; each patch's built data is a
+  # stable equality surface (its closures are not).
+  con <- .rtf_fig_con()
+  obj <- .rtf_fig_object("km")
+
+  captured <- NULL
+  real_figure <- tabular::figure
+  local_mocked_bindings(
+    figure = function(plot, ...) {
+      captured <<- plot
+      real_figure(plot, ...)
+    },
+    .package = "tabular"
+  )
+
+  out <- file.path(withr::local_tempdir(), "km-roundtrip.rtf")
+  render_figure_rtf(con, obj, out)
+  expect_true(file.exists(out))
+  expect_s3_class(captured, "patchwork")
+
+  screen <- render_ggplot(con, obj)
+  # Both patches (curve, at-risk table) build to identical data -- one composed
+  # plot, two rasterizers.
+  expect_equal(
+    ggplot2::ggplot_build(captured[[1]])$data,
+    ggplot2::ggplot_build(screen[[1]])$data
+  )
+  expect_equal(
+    ggplot2::ggplot_build(captured[[2]])$data,
+    ggplot2::ggplot_build(screen[[2]])$data
+  )
 })
 
 test_that("render_ggplot is deterministic -- two builds are identical", {

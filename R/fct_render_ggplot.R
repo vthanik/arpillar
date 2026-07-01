@@ -27,6 +27,11 @@
 #     computed in R from mean / sd / n. Only the per-cell summary crosses into R.
 #   * "box" needs the raw distribution, so it projects the three raw columns
 #     (filtered) and lets ggplot compute the box statistics.
+#   * "km" needs the raw event history, so it projects the three raw columns
+#     (time / censor / group, filtered) and fits `survival::survfit()` in R; the
+#     step curve, the censor marks, and the at-risk table are all derived from
+#     the fit. The at-risk table is composed BELOW the curve with 'patchwork'
+#     (heights 4 : 1). See `fct_render_km.R`.
 #
 # The x axis is ALWAYS discrete (a visit / category axis). Numeric visit codes
 # would otherwise sort as a continuous scale; forcing a factor keeps the given
@@ -45,7 +50,13 @@ NULL
   ci_level = 0.95, # confidence level for error_type = "ci"
   legend_position = "bottom",
   palette = "Set2", # a ColorBrewer qualitative palette name
-  mean_diamond = FALSE # box only: overlay a mean marker per box
+  mean_diamond = FALSE, # box only: overlay a mean marker per box
+  # km only:
+  event_value = 0, # the censor-var value that denotes an EVENT (CDISC CNSR:
+  # 1 = censored, 0 = event)
+  ci = FALSE, # overlay a step CI band per stratum
+  risk_table = TRUE, # compose an at-risk table below the curve
+  censor_marks = TRUE # mark censoring times with a "+" glyph
 )
 
 # ---- render_ggplot --------------------------------------------------------
@@ -60,16 +71,27 @@ NULL
 #' paper never diverge.
 #'
 #' @details
-#' **Roles.** A figure reads three slots: `"x"` (the discrete category / visit
-#' axis), `"y"` (the numeric measure), and `"group"` (or `"treatment"`, the
-#' colour / grouping arm). All three are required; a missing one aborts with
-#' class `arpillar_error_input`.
+#' **Roles.** A `"line"` / `"box"` figure reads three slots: `"x"` (the discrete
+#' category / visit axis), `"y"` (the numeric measure), and `"group"` (or
+#' `"treatment"`, the colour / grouping arm). A `"km"` figure reads `"time"`
+#' (the time-to-event measure), `"censor"` (the censoring-status variable, e.g.
+#' `CNSR`), and `"group"` (or `"treatment"` / `"strata"`, the arm). All three
+#' slots are required; a missing one aborts with class `arpillar_error_input`.
 #'
 #' **Pushdown.** `type = "line"` pushes the aggregation down -- `AVG(y)`,
 #' `STDDEV_SAMP(y)`, `COUNT(y)` grouped by x and group -- and computes the mean
-#' +/- interval in R. `type = "box"` projects the three raw columns (filtered)
-#' and lets ggplot compute the box statistics. Only the needed columns leave
-#' DuckDB, scoped by `object@filters`.
+#' +/- interval in R. `type = "box"` and `type = "km"` project their raw columns
+#' (filtered): box lets ggplot compute the box statistics; km fits
+#' `survival::survfit()` in R. Only the needed columns leave DuckDB, scoped by
+#' `object@filters`.
+#'
+#' **Kaplan-Meier.** `type = "km"` builds `event = as.integer(censor ==
+#' event_value)` (`options$event_value`, default `0` per CDISC `CNSR`), fits
+#' `Surv(time, event) ~ group`, and draws a `geom_step` survival curve per arm.
+#' `options$censor_marks` (default `TRUE`) marks censoring times; `options$ci`
+#' (default `FALSE`) overlays the survfit CI band; `options$risk_table` (default
+#' `TRUE`) composes an at-risk table below the curve with 'patchwork' (heights
+#' 4 : 1), returning a `patchwork` object rather than a bare ggplot.
 #'
 #' **Interval.** For `type = "line"`, `options$error_type` selects the interval:
 #' `"ci"` = mean +/- `qt(1 - (1 - ci_level) / 2, n - 1) * sd / sqrt(n)`, `"se"` =
@@ -82,11 +104,14 @@ NULL
 #'
 #' @param con *The catalog.* `<catalog>: required`. From [engine_open()].
 #' @param object *A configured figure output.* `<object>: required`. `type` is
-#'   `"line"` (mean +/- CI) or `"box"` (grouped box). Binds a `dataset` and
-#'   exposes `"x"`, `"y"`, and `"group"` (or `"treatment"`) roles.
+#'   `"line"` (mean +/- CI), `"box"` (grouped box), or `"km"` (Kaplan-Meier).
+#'   Binds a `dataset` and exposes `"x"` / `"y"` / `"group"` (line, box) or
+#'   `"time"` / `"censor"` / `"group"` (km) roles.
 #'
-#' @return *`<ggplot>`.* One ggplot object -- the screen render, and the same
-#'   object [render_figure_rtf()] rasterizes to paper.
+#' @return *`<ggplot>` or `<patchwork>`.* One plot object -- the screen render,
+#'   and the same object [render_figure_rtf()] rasterizes to paper. A `"km"`
+#'   figure with `risk_table = TRUE` returns a `patchwork` (curve over at-risk
+#'   table); every other case returns a bare `ggplot`.
 #'
 #' @examples
 #' # ---- Example 1: a mean +/- CI line over visits ----
@@ -143,21 +168,32 @@ NULL
 render_ggplot <- function(con, object) {
   .check_catalog(con)
   .check_object(object)
-  roles <- .figure_roles(object)
 
-  switch(
-    object@type,
-    line = .gg_line(con, object, roles),
-    box = .gg_box(con, object, roles),
-    cli::cli_abort(
-      c(
-        "Cannot render a figure for this output.",
-        "x" = "Unsupported figure {.arg type} {.val {object@type}}.",
-        "i" = "This leg handles {.val line} and {.val box}."
-      ),
-      class = "arpillar_error_input",
-      call = rlang::caller_env()
-    )
+  # KM reads time / censor / group roles (not x / y / group), so it extracts
+  # its own roles inside `.gg_km`; line / box share the x / y / group triple.
+  # The x / y / group roles are extracted EAGERLY here (not as a lazy switch
+  # argument) so a missing role aborts before any leg -- forcing the promise
+  # deeper (inside `.agg_mean`) would surface the abort through a DBI method's
+  # argument evaluation and mask its class.
+  if (object@type %in% c("line", "box")) {
+    roles <- .figure_roles(object)
+    return(switch(
+      object@type,
+      line = .gg_line(con, object, roles),
+      box = .gg_box(con, object, roles)
+    ))
+  }
+  if (identical(object@type, "km")) {
+    return(.gg_km(con, object))
+  }
+  cli::cli_abort(
+    c(
+      "Cannot render a figure for this output.",
+      "x" = "Unsupported figure {.arg type} {.val {object@type}}.",
+      "i" = "This leg handles {.val line}, {.val box}, and {.val km}."
+    ),
+    class = "arpillar_error_input",
+    call = rlang::caller_env()
   )
 }
 

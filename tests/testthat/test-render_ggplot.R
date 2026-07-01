@@ -194,3 +194,159 @@ test_that("an unsupported figure type aborts with class arpillar_error_input", {
   )
   expect_error(render_ggplot(con, bad), class = "arpillar_error_input")
 })
+
+# ---- Kaplan-Meier ---------------------------------------------------------
+
+# A small ADTTE-like fixture: USUBJID, TRT01P (2 arms), AVAL (time, with a
+# spread), CNSR (mostly 0 = event, some 1 = censored). Deterministic values so
+# the survfit is stable.
+.km_adtte <- function(dir) {
+  arms <- rep(c("Drug", "Placebo"), each = 15)
+  # A spread of event times per arm; Placebo events a touch earlier.
+  drug_time <- c(3, 5, 8, 8, 12, 15, 18, 22, 25, 30, 33, 40, 44, 50, 60)
+  placebo_time <- c(2, 4, 6, 7, 9, 11, 14, 17, 20, 24, 28, 32, 38, 45, 55)
+  # CNSR: a handful of censored (1) subjects per arm, the rest events (0).
+  drug_cnsr <- c(0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1)
+  placebo_cnsr <- c(0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0)
+  df <- data.frame(
+    USUBJID = sprintf("S%03d", seq_len(30)),
+    TRT01P = arms,
+    AVAL = c(drug_time, placebo_time),
+    CNSR = c(drug_cnsr, placebo_cnsr),
+    stringsAsFactors = FALSE
+  )
+  pq <- file.path(dir, "adtte.parquet")
+  nanoparquet::write_parquet(df, pq)
+  pq
+}
+
+.km_object <- function(options = list(), drop = character(0)) {
+  slots <- list(
+    time = role(
+      slot = "time",
+      items = list(data_item(
+        name = "AVAL",
+        label = "Time to Event (days)",
+        role_type = "measure"
+      ))
+    ),
+    censor = role(slot = "censor", items = list(data_item(name = "CNSR"))),
+    group = role(slot = "group", items = list(data_item(name = "TRT01P")))
+  )
+  slots[drop] <- NULL
+  object(
+    id = "km1",
+    type = "km",
+    dataset = "ADTTE",
+    title = "Kaplan-Meier of Time to Event",
+    options = options,
+    roles = unname(slots)
+  )
+}
+
+.km_con <- function() {
+  dir <- withr::local_tempdir(.local_envir = parent.frame())
+  pq <- .km_adtte(dir)
+  con <- engine_open()
+  withr::defer(engine_close(con), envir = parent.frame())
+  register_dataset(con, "ADTTE", pq)
+  con
+}
+
+test_that("render_ggplot returns a patchwork for type = km (risk_table on)", {
+  con <- .km_con()
+  p <- render_ggplot(con, .km_object())
+  # risk_table default TRUE composes the curve over the at-risk table.
+  expect_s3_class(p, "patchwork")
+})
+
+test_that("risk_table = FALSE returns a bare (non-patchwork) ggplot", {
+  con <- .km_con()
+  p <- render_ggplot(con, .km_object(options = list(risk_table = FALSE)))
+  expect_s3_class(p, "ggplot")
+  expect_false(inherits(p, "patchwork"))
+})
+
+test_that("the tidy survfit steps have the expected strata, monotone surv", {
+  con <- .km_con()
+  raw <- arpillar:::.project_km(
+    con,
+    .km_object(),
+    arpillar:::.km_roles(.km_object())
+  )
+  fit <- arpillar:::.km_fit(raw, 0)
+  steps <- arpillar:::.km_steps(fit)
+
+  expect_setequal(unique(steps$strata), c("Drug", "Placebo"))
+  # Survival is monotone non-increasing within each stratum.
+  by_strata <- split(steps$surv, steps$strata)
+  for (s in by_strata) {
+    expect_true(all(diff(s) <= 1e-9))
+  }
+  # Survival stays within [0, 1].
+  expect_true(all(steps$surv >= 0 & steps$surv <= 1))
+})
+
+test_that("event_value flips which rows count as events", {
+  con <- .km_con()
+  raw <- arpillar:::.project_km(
+    con,
+    .km_object(),
+    arpillar:::.km_roles(.km_object())
+  )
+  # CNSR: default event_value = 0 -> events are the CNSR == 0 rows; flipping to
+  # event_value = 1 makes the censored rows the events. The two are complements.
+  events_0 <- sum(raw$censor == 0L)
+  events_1 <- sum(raw$censor == 1L)
+  expect_gt(events_0, 0L)
+  expect_gt(events_1, 0L)
+  expect_identical(events_0 + events_1, nrow(raw))
+
+  fit0 <- arpillar:::.km_fit(raw, 0)
+  fit1 <- arpillar:::.km_fit(raw, 1)
+  # survfit's n.event is a double; compare the total event count to the raw
+  # 0/1 census under each event_value.
+  expect_identical(as.integer(sum(fit0$n.event)), events_0)
+  expect_identical(as.integer(sum(fit1$n.event)), events_1)
+})
+
+test_that("censor_marks and ci add layers to the km curve", {
+  con <- .km_con()
+  bare <- render_ggplot(
+    con,
+    .km_object(options = list(risk_table = FALSE, censor_marks = FALSE))
+  )
+  marked <- render_ggplot(
+    con,
+    .km_object(options = list(risk_table = FALSE, censor_marks = TRUE))
+  )
+  banded <- render_ggplot(
+    con,
+    .km_object(
+      options = list(
+        risk_table = FALSE,
+        censor_marks = FALSE,
+        ci = TRUE
+      )
+    )
+  )
+  # censor_marks adds one geom_point layer; ci adds two geom_step (lower/upper).
+  expect_identical(length(marked$layers), length(bare$layers) + 1L)
+  expect_identical(length(banded$layers), length(bare$layers) + 2L)
+})
+
+test_that("a missing time/censor/group km role aborts arpillar_error_input", {
+  con <- .km_con()
+  expect_error(
+    render_ggplot(con, .km_object(drop = "time")),
+    class = "arpillar_error_input"
+  )
+  expect_error(
+    render_ggplot(con, .km_object(drop = "censor")),
+    class = "arpillar_error_input"
+  )
+  expect_error(
+    render_ggplot(con, .km_object(drop = "group")),
+    class = "arpillar_error_input"
+  )
+})

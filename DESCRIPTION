@@ -18,8 +18,10 @@ Imports:
     duckdb,
     ggplot2,
     jsonlite,
+    patchwork,
     rlang,
     S7,
+    survival,
     tabular
 Suggests:
     nanoparquet,

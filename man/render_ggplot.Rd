@@ -10,12 +10,15 @@ render_ggplot(con, object)
 \item{con}{\emph{The catalog.} \verb{<catalog>: required}. From \code{\link[=engine_open]{engine_open()}}.}
 
 \item{object}{\emph{A configured figure output.} \verb{<object>: required}. \code{type} is
-\code{"line"} (mean +/- CI) or \code{"box"} (grouped box). Binds a \code{dataset} and
-exposes \code{"x"}, \code{"y"}, and \code{"group"} (or \code{"treatment"}) roles.}
+\code{"line"} (mean +/- CI), \code{"box"} (grouped box), or \code{"km"} (Kaplan-Meier).
+Binds a \code{dataset} and exposes \code{"x"} / \code{"y"} / \code{"group"} (line, box) or
+\code{"time"} / \code{"censor"} / \code{"group"} (km) roles.}
 }
 \value{
-\emph{\verb{<ggplot>}.} One ggplot object -- the screen render, and the same
-object \code{\link[=render_figure_rtf]{render_figure_rtf()}} rasterizes to paper.
+\emph{\verb{<ggplot>} or \verb{<patchwork>}.} One plot object -- the screen render,
+and the same object \code{\link[=render_figure_rtf]{render_figure_rtf()}} rasterizes to paper. A \code{"km"}
+figure with \code{risk_table = TRUE} returns a \code{patchwork} (curve over at-risk
+table); every other case returns a bare \code{ggplot}.
 }
 \description{
 The figure leg of the render seam. Given a catalog and a roles-only figure
@@ -26,16 +29,26 @@ screen it is wrapped by 'ggiraph' for interactivity) AND the exact object
 paper never diverge.
 }
 \details{
-\strong{Roles.} A figure reads three slots: \code{"x"} (the discrete category / visit
-axis), \code{"y"} (the numeric measure), and \code{"group"} (or \code{"treatment"}, the
-colour / grouping arm). All three are required; a missing one aborts with
-class \code{arpillar_error_input}.
+\strong{Roles.} A \code{"line"} / \code{"box"} figure reads three slots: \code{"x"} (the discrete
+category / visit axis), \code{"y"} (the numeric measure), and \code{"group"} (or
+\code{"treatment"}, the colour / grouping arm). A \code{"km"} figure reads \code{"time"}
+(the time-to-event measure), \code{"censor"} (the censoring-status variable, e.g.
+\code{CNSR}), and \code{"group"} (or \code{"treatment"} / \code{"strata"}, the arm). All three
+slots are required; a missing one aborts with class \code{arpillar_error_input}.
 
 \strong{Pushdown.} \code{type = "line"} pushes the aggregation down -- \code{AVG(y)},
 \code{STDDEV_SAMP(y)}, \code{COUNT(y)} grouped by x and group -- and computes the mean
-+/- interval in R. \code{type = "box"} projects the three raw columns (filtered)
-and lets ggplot compute the box statistics. Only the needed columns leave
-DuckDB, scoped by \code{object@filters}.
++/- interval in R. \code{type = "box"} and \code{type = "km"} project their raw columns
+(filtered): box lets ggplot compute the box statistics; km fits
+\code{survival::survfit()} in R. Only the needed columns leave DuckDB, scoped by
+\code{object@filters}.
+
+\strong{Kaplan-Meier.} \code{type = "km"} builds \code{event = as.integer(censor == event_value)} (\code{options$event_value}, default \code{0} per CDISC \code{CNSR}), fits
+\code{Surv(time, event) ~ group}, and draws a \code{geom_step} survival curve per arm.
+\code{options$censor_marks} (default \code{TRUE}) marks censoring times; \code{options$ci}
+(default \code{FALSE}) overlays the survfit CI band; \code{options$risk_table} (default
+\code{TRUE}) composes an at-risk table below the curve with 'patchwork' (heights
+4 : 1), returning a \code{patchwork} object rather than a bare ggplot.
 
 \strong{Interval.} For \code{type = "line"}, \code{options$error_type} selects the interval:
 \code{"ci"} = mean +/- \code{qt(1 - (1 - ci_level) / 2, n - 1) * sd / sqrt(n)}, \code{"se"} =
