@@ -80,10 +80,16 @@ data_items <- function(con, name, library = "WORK") {
 #' @param column *Column to enumerate.* `<character(1)>: required`. Must exist.
 #' @param limit *Value cap.* `<integer(1)>: default 100L`. At most this many
 #'   distinct values come back.
+#' @param include_missing *Offer missing as a value.* `<logical(1)>: default
+#'   FALSE`. When `TRUE`, a `NA` is appended (sorted last) if the column has any
+#'   `NULL`s, so a value picker can present "missing" as a selectable item. When
+#'   `FALSE`, only non-missing values are returned.
 #' @param library *Library node.* `<character(1)>: default "WORK"`.
 #'
-#' @return *`<character>`.* The sorted distinct non-`NA` values, as character;
-#'   `character(0)` when the column is all-missing.
+#' @return *`<character>`.* The sorted distinct values, as character; includes a
+#'   trailing `NA` when `include_missing = TRUE` and the column has missings;
+#'   `character(0)` when the column is empty (or all-missing with
+#'   `include_missing = FALSE`).
 #'
 #' @examples
 #' # ---- Example 1: enumerate a parameter column ----
@@ -99,23 +105,33 @@ data_items <- function(con, name, library = "WORK") {
 #'
 #' @seealso [value_counts()] for per-value counts.
 #' @export
-distinct_values <- function(con, name, column, limit = 100L, library = "WORK") {
+distinct_values <- function(
+  con,
+  name,
+  column,
+  limit = 100L,
+  include_missing = FALSE,
+  library = "WORK"
+) {
   .check_catalog(con)
   entry <- .require_entry(con, name, library)
   .require_column(con@con, entry$view_name, column, rlang::caller_env())
   qview <- DBI::dbQuoteIdentifier(con@con, entry$view_name)
   qcol <- DBI::dbQuoteIdentifier(con@con, column)
   qlim <- DBI::dbQuoteLiteral(con@con, as.integer(limit))
+  # Drop the NOT NULL guard when the caller wants missing offered; NULLS LAST
+  # keeps the (Missing) token at the end of the list rather than crowding out
+  # real values under the LIMIT.
+  where <- if (include_missing) "" else paste0(" WHERE ", qcol, " IS NOT NULL")
   sql <- paste0(
     "SELECT DISTINCT ",
     qcol,
     " AS v FROM ",
     qview,
-    " WHERE ",
+    where,
+    " ORDER BY ",
     qcol,
-    " IS NOT NULL ORDER BY ",
-    qcol,
-    " LIMIT ",
+    " NULLS LAST LIMIT ",
     qlim
   )
   as.character(DBI::dbGetQuery(con@con, sql)$v)
@@ -132,10 +148,15 @@ distinct_values <- function(con, name, column, limit = 100L, library = "WORK") {
 #' @param name *Dataset name.* `<character(1)>: required`. As listed by
 #'   [catalog_grid()].
 #' @param column *Column to count.* `<character(1)>: required`. Must exist.
+#' @param include_missing *Count the missing bucket.* `<logical(1)>: default
+#'   FALSE`. When `TRUE`, the `NULL` rows are counted too and surface as an entry
+#'   whose name is `NA` (detect with `is.na(names(x))`).
 #' @param library *Library node.* `<character(1)>: default "WORK"`.
 #'
 #' @return *`<integer>`.* A named integer vector `c(<value> = <count>)`, ordered
-#'   by descending count then value; `integer(0)` when the column is all-missing.
+#'   by descending count then value; a trailing `NA`-named entry when
+#'   `include_missing = TRUE` and the column has missings; `integer(0)` when the
+#'   column is empty.
 #'
 #' @examples
 #' # ---- Example 1: frequency of each level ----
@@ -151,23 +172,30 @@ distinct_values <- function(con, name, column, limit = 100L, library = "WORK") {
 #'
 #' @seealso [distinct_values()] for the unsorted value set.
 #' @export
-value_counts <- function(con, name, column, library = "WORK") {
+value_counts <- function(
+  con,
+  name,
+  column,
+  include_missing = FALSE,
+  library = "WORK"
+) {
   .check_catalog(con)
   entry <- .require_entry(con, name, library)
   .require_column(con@con, entry$view_name, column, rlang::caller_env())
   qview <- DBI::dbQuoteIdentifier(con@con, entry$view_name)
   qcol <- DBI::dbQuoteIdentifier(con@con, column)
+  where <- if (include_missing) "" else paste0(" WHERE ", qcol, " IS NOT NULL")
   sql <- paste0(
     "SELECT ",
     qcol,
     " AS v, COUNT(*) AS n FROM ",
     qview,
-    " WHERE ",
-    qcol,
-    " IS NOT NULL GROUP BY ",
+    where,
+    " GROUP BY ",
     qcol,
     " ORDER BY n DESC, ",
-    qcol
+    qcol,
+    " NULLS LAST"
   )
   res <- DBI::dbGetQuery(con@con, sql)
   stats::setNames(as.integer(res$n), as.character(res$v))
@@ -188,8 +216,14 @@ value_counts <- function(con, name, column, library = "WORK") {
 #'   [catalog_grid()].
 #' @param filters *Structured filters.* `<list>: required`. A list of predicates,
 #'   each `list(column=, op=, value=)`. Supported `op`: `"=="`, `"!="`, `"%in%"`,
-#'   `">"`, `"<"`, `">="`, `"<="`, `"is.na"`. Predicates are ANDed; a predicate
-#'   with an unknown column, unknown op, or missing value is dropped.
+#'   `">"`, `"<"`, `">="`, `"<="`, `"is.na"`, `"not.na"`. Predicates are ANDed; a
+#'   predicate with an unknown column or unknown op is dropped.
+#'
+#'   **Selecting missing.** SQL `IN`/`=` never match `NULL`, so to include missing
+#'   rows *as well as* matched values, add `include_missing = TRUE` to the
+#'   predicate (or put `NA` in its `value`); the clause becomes
+#'   `(<match>) OR <col> IS NULL`. `"is.na"` selects only missing; `"not.na"`
+#'   excludes it.
 #' @param library *Library node.* `<character(1)>: default "WORK"`.
 #'
 #' @return *`<list>`.* `list(matched = <integer(1)>, total = <integer(1)>)`.
@@ -443,6 +477,11 @@ is_bds <- function(con, name, override = NULL, library = "WORK") {
 }
 
 #' Compile one predicate; "" when it cannot (drop-tolerant).
+#'
+#' Missing handling: SQL `IN`/`=` never match `NULL`, so "select missing as well"
+#' cannot be a value in the list. A predicate opts in with `include_missing =
+#' TRUE`, or by carrying an `NA` in its `value`; the compiled clause is then
+#' `(<match>) OR <col> IS NULL`. `is.na`/`not.na` are the pure missing/present ops.
 #' @noRd
 .filter_one <- function(f, known_cols, dbcon) {
   if (!is.list(f) || is.null(f$column) || is.null(f$op)) {
@@ -455,40 +494,62 @@ is_bds <- function(con, name, override = NULL, library = "WORK") {
   }
   qcol <- DBI::dbQuoteIdentifier(dbcon, col)
 
-  # Nullary op: no value needed.
+  # Nullary ops: no value needed.
   if (identical(op, "is.na")) {
     return(paste0(qcol, " IS NULL"))
   }
+  if (identical(op, "not.na")) {
+    return(paste0(qcol, " IS NOT NULL"))
+  }
 
+  # "Select missing as well": an explicit include_missing flag OR an NA in the
+  # value set adds `OR col IS NULL`. Real (non-NA) values drive the match clause.
   val <- f$value
-  if (is.null(val) || length(val) == 0L || all(is.na(val))) {
+  include_missing <- isTRUE(f$include_missing) || anyNA(val)
+  reals <- val[!is.na(val)]
+  if (length(reals) == 0L && !include_missing) {
     return("")
   }
 
+  clause <- ""
   if (identical(op, "%in%")) {
-    lits <- vapply(
-      val,
-      function(v) as.character(DBI::dbQuoteLiteral(dbcon, v)),
-      character(1)
+    if (length(reals) > 0L) {
+      lits <- vapply(
+        reals,
+        function(v) as.character(DBI::dbQuoteLiteral(dbcon, v)),
+        character(1)
+      )
+      clause <- paste0(qcol, " IN (", paste(lits, collapse = ", "), ")")
+    }
+  } else {
+    sqlop <- switch(
+      op,
+      "==" = "=",
+      "!=" = "<>",
+      ">" = ">",
+      "<" = "<",
+      ">=" = ">=",
+      "<=" = "<=",
+      NULL
     )
-    return(paste0(qcol, " IN (", paste(lits, collapse = ", "), ")"))
+    if (is.null(sqlop)) {
+      return("")
+    }
+    if (length(reals) > 0L) {
+      qval <- DBI::dbQuoteLiteral(dbcon, reals[[1L]])
+      clause <- paste0(qcol, " ", sqlop, " ", qval)
+    }
   }
 
-  sqlop <- switch(
-    op,
-    "==" = "=",
-    "!=" = "<>",
-    ">" = ">",
-    "<" = "<",
-    ">=" = ">=",
-    "<=" = "<=",
-    NULL
-  )
-  if (is.null(sqlop)) {
-    return("")
+  if (include_missing) {
+    null_clause <- paste0(qcol, " IS NULL")
+    clause <- if (nzchar(clause)) {
+      paste0("(", clause, " OR ", null_clause, ")")
+    } else {
+      null_clause
+    }
   }
-  qval <- DBI::dbQuoteLiteral(dbcon, val[[1L]])
-  paste0(qcol, " ", sqlop, " ", qval)
+  clause
 }
 
 # ---- internals: type + column guards --------------------------------------

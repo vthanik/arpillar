@@ -4,7 +4,14 @@
 \alias{distinct_values}
 \title{Distinct values of a column (pushed down)}
 \usage{
-distinct_values(con, name, column, limit = 100L, library = "WORK")
+distinct_values(
+  con,
+  name,
+  column,
+  limit = 100L,
+  include_missing = FALSE,
+  library = "WORK"
+)
 }
 \arguments{
 \item{con}{\emph{The catalog.} \verb{<catalog>: required}. From \code{\link[=engine_open]{engine_open()}}.}
@@ -17,11 +24,17 @@ distinct_values(con, name, column, limit = 100L, library = "WORK")
 \item{limit}{\emph{Value cap.} \verb{<integer(1)>: default 100L}. At most this many
 distinct values come back.}
 
+\item{include_missing}{\emph{Offer missing as a value.} \verb{<logical(1)>: default FALSE}. When \code{TRUE}, a \code{NA} is appended (sorted last) if the column has any
+\code{NULL}s, so a value picker can present "missing" as a selectable item. When
+\code{FALSE}, only non-missing values are returned.}
+
 \item{library}{\emph{Library node.} \verb{<character(1)>: default "WORK"}.}
 }
 \value{
-\emph{\verb{<character>}.} The sorted distinct non-\code{NA} values, as character;
-\code{character(0)} when the column is all-missing.
+\emph{\verb{<character>}.} The sorted distinct values, as character; includes a
+trailing \code{NA} when \code{include_missing = TRUE} and the column has missings;
+\code{character(0)} when the column is empty (or all-missing with
+\code{include_missing = FALSE}).
 }
 \description{
 A pushed-down \verb{SELECT DISTINCT ... LIMIT} over the dataset's view -- the whole

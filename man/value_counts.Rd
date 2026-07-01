@@ -4,7 +4,7 @@
 \alias{value_counts}
 \title{Per-value row counts of a column (pushed down)}
 \usage{
-value_counts(con, name, column, library = "WORK")
+value_counts(con, name, column, include_missing = FALSE, library = "WORK")
 }
 \arguments{
 \item{con}{\emph{The catalog.} \verb{<catalog>: required}. From \code{\link[=engine_open]{engine_open()}}.}
@@ -14,11 +14,16 @@ value_counts(con, name, column, library = "WORK")
 
 \item{column}{\emph{Column to count.} \verb{<character(1)>: required}. Must exist.}
 
+\item{include_missing}{\emph{Count the missing bucket.} \verb{<logical(1)>: default FALSE}. When \code{TRUE}, the \code{NULL} rows are counted too and surface as an entry
+whose name is \code{NA} (detect with \code{is.na(names(x))}).}
+
 \item{library}{\emph{Library node.} \verb{<character(1)>: default "WORK"}.}
 }
 \value{
 \emph{\verb{<integer>}.} A named integer vector \verb{c(<value> = <count>)}, ordered
-by descending count then value; \code{integer(0)} when the column is all-missing.
+by descending count then value; a trailing \code{NA}-named entry when
+\code{include_missing = TRUE} and the column has missings; \code{integer(0)} when the
+column is empty.
 }
 \description{
 A pushed-down \verb{COUNT(*) ... GROUP BY} over the dataset's view -- no rows are

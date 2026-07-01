@@ -250,3 +250,71 @@ test_that("detect_structure classifies by name and honors override", {
   expect_false(is_bds(con, "ADSL"))
   expect_true(is_bds(con, "ADSL", override = "bds"))
 })
+
+test_that("missing values are selectable across pickers and filters", {
+  dir <- withr::local_tempdir()
+  df <- data.frame(
+    ID = 1:6,
+    SEX = c("M", "F", NA, "F", NA, "M"),
+    stringsAsFactors = FALSE
+  )
+  pq <- file.path(dir, "m.parquet")
+  nanoparquet::write_parquet(df, pq)
+  con <- engine_open()
+  withr::defer(engine_close(con))
+  register_dataset(con, "M", pq)
+
+  # distinct_values: default drops missing; include_missing appends a NA token.
+  expect_equal(distinct_values(con, "M", "SEX"), c("F", "M"))
+  dv <- distinct_values(con, "M", "SEX", include_missing = TRUE)
+  expect_true(anyNA(dv))
+  expect_setequal(dv[!is.na(dv)], c("F", "M"))
+
+  # value_counts: include_missing adds an NA-named bucket = the null count.
+  vc <- value_counts(con, "M", "SEX", include_missing = TRUE)
+  expect_equal(sum(vc), 6L)
+  expect_equal(unname(vc[is.na(names(vc))]), 2L)
+  expect_equal(sum(value_counts(con, "M", "SEX")), 4L)
+
+  # filter: %in% real values excludes NULL rows...
+  only_f <- filter_count(
+    con,
+    "M",
+    list(list(column = "SEX", op = "%in%", value = "F"))
+  )
+  expect_equal(only_f$matched, 2L)
+
+  # ...include_missing selects them AS WELL (2 F + 2 missing)...
+  f_plus <- filter_count(
+    con,
+    "M",
+    list(list(column = "SEX", op = "%in%", value = "F", include_missing = TRUE))
+  )
+  expect_equal(f_plus$matched, 4L)
+
+  # ...and an NA in the value set does the same.
+  f_na <- filter_count(
+    con,
+    "M",
+    list(list(column = "SEX", op = "%in%", value = c("F", NA)))
+  )
+  expect_equal(f_na$matched, 4L)
+
+  # pure missing / present ops.
+  expect_equal(
+    filter_count(con, "M", list(list(column = "SEX", op = "is.na")))$matched,
+    2L
+  )
+  expect_equal(
+    filter_count(con, "M", list(list(column = "SEX", op = "not.na")))$matched,
+    4L
+  )
+
+  # == with include_missing: matches the value OR missing (2 M + 2 missing).
+  eq_plus <- filter_count(
+    con,
+    "M",
+    list(list(column = "SEX", op = "==", value = "M", include_missing = TRUE))
+  )
+  expect_equal(eq_plus$matched, 4L)
+})

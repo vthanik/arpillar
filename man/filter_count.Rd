@@ -14,8 +14,14 @@ filter_count(con, name, filters = list(), library = "WORK")
 
 \item{filters}{\emph{Structured filters.} \verb{<list>: required}. A list of predicates,
 each \code{list(column=, op=, value=)}. Supported \code{op}: \code{"=="}, \code{"!="}, \code{"\%in\%"},
-\code{">"}, \code{"<"}, \code{">="}, \code{"<="}, \code{"is.na"}. Predicates are ANDed; a predicate
-with an unknown column, unknown op, or missing value is dropped.}
+\code{">"}, \code{"<"}, \code{">="}, \code{"<="}, \code{"is.na"}, \code{"not.na"}. Predicates are ANDed; a
+predicate with an unknown column or unknown op is dropped.
+
+\strong{Selecting missing.} SQL \code{IN}/\code{=} never match \code{NULL}, so to include missing
+rows \emph{as well as} matched values, add \code{include_missing = TRUE} to the
+predicate (or put \code{NA} in its \code{value}); the clause becomes
+\verb{(<match>) OR <col> IS NULL}. \code{"is.na"} selects only missing; \code{"not.na"}
+excludes it.}
 
 \item{library}{\emph{Library node.} \verb{<character(1)>: default "WORK"}.}
 }
