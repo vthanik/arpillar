@@ -1,0 +1,19 @@
+Package: arpillar
+Title: Engine for a Submission-Native Clinical Report Builder
+Version: 0.0.0.9000
+Authors@R:
+    person("Vignesh", "Thanikachalam", , "about.vignesh@gmail.com", role = c("aut", "cre"))
+Description: The pure, Shiny-free engine behind the 'arframe' application. Provides
+    a DuckDB-backed dataset catalog and query compiler, an S7 document model for
+    clinical reports, the render seam to 'tabular' and 'ggplot2', Analysis Results
+    Data composition, and versioned JSON serialization of the document model.
+License: MIT + file LICENSE
+Encoding: UTF-8
+Roxygen: list(markdown = TRUE)
+Imports:
+    cli,
+    rlang,
+    S7
+Suggests:
+    testthat (>= 3.0.0)
+Config/testthat/edition: 3

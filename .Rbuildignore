@@ -1,0 +1,9 @@
+^.*\.Rproj$
+^\.Rproj\.user$
+^LICENSE\.md$
+^\.github$
+^\.git$
+^cran-comments\.md$
+^CLAUDE\.md$
+^CLAUDE\.local\.md$
+^\.local$
