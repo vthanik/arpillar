@@ -1,4 +1,5 @@
 #' @keywords internal
+#' @importFrom rlang %||%
 "_PACKAGE"
 
 .onLoad <- function(libname, pkgname) {
