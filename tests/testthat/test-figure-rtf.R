@@ -1,0 +1,127 @@
+# Structural + round-trip tests for the figure PAPER rasterizer,
+# render_figure_rtf(). We do NOT byte-golden the embedded PNG raster (not
+# reproducible across libpng / platform -- hardening report section 6, delta 4);
+# instead we assert the RTF is valid and carries an embedded image, and that the
+# paper path consumes the SAME ggplot as the screen path (the round-trip).
+
+.rtf_advs <- function(dir) {
+  df <- data.frame(
+    AVISIT = rep(c("Week 1", "Week 2"), each = 6),
+    TRT01P = rep(c("A", "B"), 6),
+    AVAL = c(10, 12, 11, 13, 9, 14, 15, 17, 16, 18, 14, 19),
+    stringsAsFactors = FALSE
+  )
+  pq <- file.path(dir, "advs.parquet")
+  nanoparquet::write_parquet(df, pq)
+  pq
+}
+
+.rtf_fig_object <- function(type) {
+  object(
+    id = paste0("r_", type),
+    type = type,
+    dataset = "ADVS",
+    title = "Mean AVAL by Visit",
+    footnotes = "Safety Population.",
+    roles = list(
+      role(slot = "x", items = list(data_item(name = "AVISIT"))),
+      role(
+        slot = "y",
+        items = list(data_item(
+          name = "AVAL",
+          label = "Value",
+          role_type = "measure"
+        ))
+      ),
+      role(slot = "group", items = list(data_item(name = "TRT01P")))
+    )
+  )
+}
+
+.rtf_fig_con <- function() {
+  dir <- withr::local_tempdir(.local_envir = parent.frame())
+  pq <- .rtf_advs(dir)
+  con <- engine_open()
+  withr::defer(engine_close(con), envir = parent.frame())
+  register_dataset(con, "ADVS", pq)
+  con
+}
+
+test_that("render_figure_rtf writes a valid RTF with an embedded image", {
+  con <- .rtf_fig_con()
+  dir <- withr::local_tempdir()
+  out <- file.path(dir, "line.rtf")
+
+  ret <- render_figure_rtf(con, .rtf_fig_object("line"), out)
+  expect_identical(ret, out)
+  expect_true(file.exists(out))
+  expect_gt(file.info(out)$size, 0)
+
+  raw <- readBin(out, "raw", file.info(out)$size)
+  head_txt <- rawToChar(raw[seq_len(min(length(raw), 16L))])
+  expect_true(startsWith(head_txt, "{\\rtf1"))
+
+  full <- rawToChar(raw)
+  # An RTF-embedded image opens a \pict group; tabular emits a PNG blip.
+  expect_true(grepl("\\pict", full, fixed = TRUE))
+  expect_true(grepl("\\pngblip", full, fixed = TRUE))
+})
+
+test_that("the box figure also rasterizes to a valid image-bearing RTF", {
+  con <- .rtf_fig_con()
+  dir <- withr::local_tempdir()
+  out <- file.path(dir, "box.rtf")
+  render_figure_rtf(con, .rtf_fig_object("box"), out)
+
+  full <- rawToChar(readBin(out, "raw", file.info(out)$size))
+  expect_true(startsWith(full, "{\\rtf1"))
+  expect_true(grepl("\\pict", full, fixed = TRUE))
+})
+
+test_that("render_ggplot is deterministic -- two builds are identical", {
+  con <- .rtf_fig_con()
+  obj <- .rtf_fig_object("line")
+  p1 <- render_ggplot(con, obj)
+  p2 <- render_ggplot(con, obj)
+  # The plots' data and layer geometry are identical -- the round-trip's
+  # prerequisite (the same object can feed both rasterizers reproducibly).
+  b1 <- ggplot2::ggplot_build(p1)
+  b2 <- ggplot2::ggplot_build(p2)
+  expect_equal(b1$data, b2$data)
+})
+
+test_that("render_figure_rtf feeds tabular the same plot render_ggplot builds", {
+  # The round-trip proof: intercept tabular::figure to capture the exact plot
+  # the paper path hands it, then compare that captured plot to what
+  # render_ggplot() builds for the same object. If render_figure_rtf ever
+  # constructed its own second plot, the captured object would differ and this
+  # fails. (We mock only the external tabular::figure, never our own function,
+  # so the proof rests on the real render_figure_rtf control flow.)
+  con <- .rtf_fig_con()
+  obj <- .rtf_fig_object("line")
+
+  captured <- NULL
+  # Grab the REAL figure() up front; the mock delegates to this saved reference
+  # (calling tabular::figure inside the mock would re-enter the mock itself and
+  # recurse infinitely, since the mock rebinds that very name).
+  real_figure <- tabular::figure
+  local_mocked_bindings(
+    figure = function(plot, ...) {
+      captured <<- plot
+      real_figure(plot, ...)
+    },
+    .package = "tabular"
+  )
+
+  out <- file.path(withr::local_tempdir(), "roundtrip.rtf")
+  render_figure_rtf(con, obj, out)
+  expect_true(file.exists(out))
+
+  # The plot tabular received is byte-for-byte the plot render_ggplot builds
+  # for the same object -- one plot, two rasterizers.
+  screen <- render_ggplot(con, obj)
+  expect_equal(
+    ggplot2::ggplot_build(captured)$data,
+    ggplot2::ggplot_build(screen)$data
+  )
+})
