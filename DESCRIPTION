@@ -18,12 +18,14 @@ Imports:
     duckdb,
     jsonlite,
     rlang,
-    S7
+    S7,
+    tabular
 Suggests:
     nanoparquet,
     testthat (>= 3.0.0),
     withr
 Remotes:
-    vthanik/artoo
+    vthanik/artoo,
+    vthanik/tabular@5dfd80ca5bcb728b9905d731ed07ea650f02ee90
 Config/testthat/edition: 3
 Config/roxygen2/version: 8.0.0

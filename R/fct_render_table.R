@@ -1,0 +1,522 @@
+# Stage 2 of the two-stage render seam: the DISPLAY stage.
+#
+# `build_ard()` (fct_render_ard.R) produced a long 'cards' ARD -- one row per
+# variable x arm x statistic. This stage turns that ARD into a WIDE display
+# `data.frame` (treatment arms become columns, each variable's statistics become
+# rows) and then renders that frame to RTF through 'tabular'.
+#
+# The two functions split on purity:
+#   * `render_display(ard, object)` -- PURE arpillar, NO 'tabular'. A pure
+#     function of (ard, object@options): given the same ARD and the same display
+#     options it returns the same wide frame. This is the cacheable display
+#     stage -- a decimals-only edit re-runs THIS, never the DuckDB collect +
+#     ARD build. Unit-testable with no 'tabular' and no DuckDB.
+#   * `render_rtf(ard, object, path)` -- feeds that frame through 'tabular'
+#     (`cols()`/`col_spec()`/`headers()`/`tabular()` -> `emit()`) to a byte-
+#     deterministic RTF file. This crosses the GOLDEN GATE.
+#
+# Display-frame column contract (pinned here; downstream shapers key on these
+# literal names -- hardening report section 5, line 120):
+#   * "label"  -- the stub column: the row label, leading spaces for indent.
+#   * one column per treatment arm, named by the arm LEVEL literal ("A", "B",
+#     ...) in the arms' ARD appearance order.
+# Row contract (order preserved from the summarize role):
+#   * a measure contributes a variable-name header row ("Age (years)") followed
+#     by its statistic rows ("  Mean (SD)", "  Median", "  Min, Max"); the cell
+#     is the formatted, arm-specific value.
+#   * a category contributes a variable-name header row ("Sex, n (%)") followed
+#     by one row per level in the level's ARD appearance order ("  F", "  M");
+#     the cell is "n (pct)".
+#
+# There is NO Total column at this stage. Total is a later concern (summary
+# relabels cards' pooled arm, crosstab synthesizes it -- hardening report
+# constraint 8); Stage 1d is arms-only demographics.
+#
+# Determinism (the golden-gate prerequisite). 'tabular's footnoted RTF backend
+# embeds NO date/time -- probed byte-identical across two separate R sessions
+# with no timestamp control word (`\yr`/`\creatim`/...) or literal year in the
+# output. So NO timestamp freezing is required; the golden test still guards it
+# with a double-render `expect_identical`.
+
+# ---- display options ------------------------------------------------------
+
+# Default decimal places for a measure's raw value. Per-stat rules derive from
+# it: mean at `d`, sd at `d + 1`, min/max/median/q1/q3 at `d`; a percentage is
+# always 1 dp. Overridable via `object@options$decimals` (a single integer).
+.DECIMALS_DEFAULT <- 1L
+
+# The measure statistics shown, in display order, with their row labels. Mean
+# and SD collapse into one "Mean (SD)" row; Q1/Q3 and Min/Max pair up too. This
+# is the demographics-canonical continuous block.
+.MEASURE_ROWS <- list(
+  list(label = "n", parts = "N"),
+  list(label = "Mean (SD)", parts = c("mean", "sd")),
+  list(label = "Median", parts = "median"),
+  list(label = "Q1, Q3", parts = c("p25", "p75")),
+  list(label = "Min, Max", parts = c("min", "max"))
+)
+
+# ---- render_display -------------------------------------------------------
+
+#' Pivot an ARD into a wide display frame (the display stage)
+#'
+#' The second stage of the render seam: turn the long 'cards' ARD from
+#' [build_ard()] into a WIDE display `data.frame` -- treatment arms as columns,
+#' each variable's statistics as rows -- with every cell formatted to its
+#' display precision. This is a pure function of the ARD and the object's
+#' display `options`; it touches no database and does not depend on 'tabular',
+#' so a display-only edit (decimals, which stats) re-runs only this stage.
+#'
+#' @details
+#' **Column contract.** The first column is `label` (the stub: row labels with
+#' leading spaces marking indent). Each remaining column is one treatment arm,
+#' named by the arm level literal (`"A"`, `"B"`, ...) in the order the arms
+#' appear in the ARD.
+#'
+#' **Row contract.** Rows follow the summarize-role order. A measure emits a
+#' variable-name header row followed by `Mean (SD)`, `Median`, `Q1, Q3`,
+#' `Min, Max`. A category emits a variable-name header row followed by one row
+#' per level (in the level's ARD appearance order), each cell `"n (pct)"`.
+#'
+#' **Precision.** `options$decimals` (a single integer, default 1) sets the base
+#' precision `d`: mean at `d`, sd at `d + 1`, median / quartiles / min / max at
+#' `d`; a percentage is always 1 dp; a count is an integer. These are the
+#' documented demographics defaults; a later slice adds per-stat overrides.
+#'
+#' @param ard *The Analysis Results Data.* `<card>: required`. The long ARD from
+#'   [build_ard()] for a `type = "summary"` object.
+#' @param object *The configured output.* `<object>: required`. Read for its
+#'   `roles` (variable labels, summarize order) and `options` (precision). Must
+#'   be the same object [build_ard()] consumed.
+#'
+#' @return *`<data.frame>`.* A wide display frame: a `label` stub column plus one
+#'   column per arm. Feed it to [render_rtf()] (via 'tabular') or inspect it
+#'   directly.
+#'
+#' @examples
+#' # ---- Example 1: a demographics summary display frame ----
+#' #
+#' # AGE (a measure) and SEX (a category), split by two arms. The pure display
+#' # stage needs only the ARD and the object -- no database, no 'tabular'.
+#' df <- data.frame(
+#'   USUBJID = sprintf("S%02d", 1:6),
+#'   TRT01P = c("A", "B", "A", "B", "A", "B"),
+#'   AGE = c(30, 40, 50, 60, 55, 33),
+#'   SEX = c("M", "F", "M", "F", "F", "M"),
+#'   stringsAsFactors = FALSE
+#' )
+#' pq <- tempfile(fileext = ".parquet")
+#' nanoparquet::write_parquet(df, pq)
+#' con <- engine_open()
+#' register_dataset(con, "ADSL", pq)
+#' obj <- object(
+#'   id = "t1", type = "summary", dataset = "ADSL",
+#'   title = "Demographics",
+#'   roles = list(
+#'     role(slot = "treatment", items = list(data_item(name = "TRT01P"))),
+#'     role(slot = "summarize", items = list(
+#'       data_item(name = "AGE", label = "Age (years)", role_type = "measure"),
+#'       data_item(name = "SEX", label = "Sex", role_type = "category")
+#'     ))
+#'   )
+#' )
+#' disp <- render_display(build_ard(con, obj), obj)
+#' disp
+#' engine_close(con)
+#'
+#' @seealso [build_ard()] for the ARD stage that feeds this; [render_rtf()] for
+#'   the 'tabular' render of the frame this returns.
+#' @export
+render_display <- function(ard, object) {
+  .check_object(object)
+  d <- as.data.frame(ard)
+
+  arm_var <- .arm_var(object)
+  arms <- .arm_levels(d, arm_var)
+  items <- .summarize_items(object)
+  decimals <- .decimals_opt(object)
+
+  # Build the row blocks in summarize order, then rbind into one frame.
+  blocks <- lapply(items, function(it) {
+    .display_block(d, it, arms, decimals)
+  })
+  out <- do.call(rbind, c(blocks, list(stringsAsFactors = FALSE)))
+  rownames(out) <- NULL
+  out
+}
+
+# ---- per-item display blocks ----------------------------------------------
+
+#' One item's rows: a header row plus its statistic / level rows.
+#' @noRd
+.display_block <- function(d, it, arms, decimals) {
+  if (it@role_type == "measure") {
+    return(.measure_block(d, it, arms, decimals))
+  }
+  .category_block(d, it, arms)
+}
+
+#' A measure block: "Age (years)" header + Mean (SD) / Median / Q1,Q3 / Min,Max.
+#' @noRd
+.measure_block <- function(d, it, arms, decimals) {
+  vd <- d[d$variable == it@name, ]
+  rows <- lapply(.MEASURE_ROWS, function(spec) {
+    cells <- vapply(
+      arms,
+      function(a) {
+        .fmt_measure_cell(vd, a, spec$parts, decimals)
+      },
+      character(1)
+    )
+    .row(paste0("  ", spec$label), cells, arms)
+  })
+  header <- .row(.item_label(it), rep("", length(arms)), arms)
+  do.call(rbind, c(list(header), rows, list(stringsAsFactors = FALSE)))
+}
+
+#' A category block: "Sex, n (%)" header + one "n (pct)" row per level.
+#' @noRd
+.category_block <- function(d, it, arms) {
+  vd <- d[d$variable == it@name, ]
+  levels <- .level_order(vd)
+  rows <- lapply(levels, function(lv) {
+    cells <- vapply(
+      arms,
+      function(a) {
+        .fmt_count_cell(vd, a, lv)
+      },
+      character(1)
+    )
+    .row(paste0("  ", lv), cells, arms)
+  })
+  header <- .row(
+    paste0(.item_label(it), ", n (%)"),
+    rep("", length(arms)),
+    arms
+  )
+  do.call(rbind, c(list(header), rows, list(stringsAsFactors = FALSE)))
+}
+
+# ---- cell formatting ------------------------------------------------------
+
+#' Format a measure cell: one part -> the value; two parts -> "v1 (v2)".
+#'
+#' `parts` names the ARD `stat_name`s to combine. A single "N" renders as an
+#' integer; a single continuous stat at its per-stat precision; a two-part
+#' `c("mean", "sd")` as "mean (sd)"; `c("p25", "p75")` / `c("min", "max")` as
+#' "lo, hi". An absent stat renders "NA" so a mis-keyed ARD is visible, never
+#' silently blank.
+#' @noRd
+.fmt_measure_cell <- function(vd, arm, parts, decimals) {
+  vals <- vapply(
+    parts,
+    function(p) {
+      .num_precision(.stat_value(vd, arm, p), .stat_decimals(p, decimals))
+    },
+    character(1)
+  )
+  if (length(parts) == 1L) {
+    return(vals[[1L]])
+  }
+  if (identical(parts, c("mean", "sd"))) {
+    return(paste0(vals[[1L]], " (", vals[[2L]], ")"))
+  }
+  # Q1,Q3 and Min,Max: comma-separated pair.
+  paste0(vals[[1L]], ", ", vals[[2L]])
+}
+
+#' Format a category cell for one level x arm: "n (pct)" with pct at 1 dp.
+#'
+#' A level absent from an arm (never observed there) counts as zero: "0 (0.0)".
+#' @noRd
+.fmt_count_cell <- function(vd, arm, level) {
+  n <- .stat_value_level(vd, arm, level, "n")
+  p <- .stat_value_level(vd, arm, level, "p")
+  n_txt <- if (is.na(n)) "0" else .num_precision(n, 0L)
+  p_txt <- if (is.na(p)) .num_precision(0, 1L) else .num_precision(p * 100, 1L)
+  paste0(n_txt, " (", p_txt, ")")
+}
+
+#' Format a numeric to a fixed number of decimals, ASCII, no thousands sep.
+#'
+#' `NA` (a missing stat) renders "NA". Uses `formatC(format = "f")` so the
+#' output is locale-independent and deterministic (no scientific notation, no
+#' grouping mark).
+#' @noRd
+.num_precision <- function(x, dp) {
+  if (length(x) == 0L || is.na(x)) {
+    return("NA")
+  }
+  formatC(x, format = "f", digits = dp, big.mark = "")
+}
+
+# ---- ARD value lookup -----------------------------------------------------
+
+#' The scalar value of one stat for one arm of a (single-variable) ARD slice.
+#'
+#' `vd` is already filtered to one variable. Match on arm (`group1_level`, a
+#' cards list column) and `stat_name`; return `NA_real_` when absent.
+#' @noRd
+.stat_value <- function(vd, arm, stat_name) {
+  hit <- .arm_rows(vd, arm) & vd$stat_name == stat_name
+  .pull_stat(vd$stat[hit])
+}
+
+#' The value of one stat for one arm AND one categorical level.
+#' @noRd
+.stat_value_level <- function(vd, arm, level, stat_name) {
+  lv <- vapply(
+    vd$variable_level,
+    function(x) if (length(x)) as.character(x[[1L]]) else NA_character_,
+    character(1)
+  )
+  hit <- .arm_rows(vd, arm) & lv == level & vd$stat_name == stat_name
+  hit[is.na(hit)] <- FALSE
+  .pull_stat(vd$stat[hit])
+}
+
+#' Logical index of the rows of `vd` belonging to `arm`.
+#'
+#' `group1_level` is a cards list column (each element a length-1 value); unlist
+#' to compare.
+#' @noRd
+.arm_rows <- function(vd, arm) {
+  lvl <- vapply(
+    vd$group1_level,
+    function(x) if (length(x)) as.character(x[[1L]]) else NA_character_,
+    character(1)
+  )
+  ok <- lvl == arm
+  ok[is.na(ok)] <- FALSE
+  ok
+}
+
+#' Unwrap a length-<=1 selection of the cards `stat` list column to a scalar.
+#' @noRd
+.pull_stat <- function(sel) {
+  if (length(sel) == 0L) {
+    return(NA_real_)
+  }
+  v <- sel[[1L]]
+  if (length(v) == 0L || is.null(v)) {
+    return(NA_real_)
+  }
+  as.numeric(v[[1L]])
+}
+
+# ---- level / arm ordering -------------------------------------------------
+
+#' Categorical level labels in ARD appearance order (deduplicated).
+#' @noRd
+.level_order <- function(vd) {
+  lv <- vapply(
+    vd$variable_level,
+    function(x) if (length(x)) as.character(x[[1L]]) else NA_character_,
+    character(1)
+  )
+  lv <- lv[!is.na(lv)]
+  lv[!duplicated(lv)]
+}
+
+#' Treatment arm level labels in ARD appearance order (deduplicated).
+#' @noRd
+.arm_levels <- function(d, arm_var) {
+  ad <- d[!is.na(d$group1) & d$group1 == arm_var, ]
+  lv <- vapply(
+    ad$group1_level,
+    function(x) if (length(x)) as.character(x[[1L]]) else NA_character_,
+    character(1)
+  )
+  lv <- lv[!is.na(lv)]
+  lv[!duplicated(lv)]
+}
+
+# ---- small builders -------------------------------------------------------
+
+#' A one-row display data.frame: the stub label plus one cell per arm.
+#'
+#' Arm columns are named by the arm level literal so the wide frame's column
+#' names ARE the arm levels (the pinned display-frame contract).
+#' @noRd
+.row <- function(label, cells, arms) {
+  out <- data.frame(label = label, stringsAsFactors = FALSE)
+  for (i in seq_along(arms)) {
+    out[[arms[[i]]]] <- cells[[i]]
+  }
+  out
+}
+
+#' An item's display label, falling back to the source variable name.
+#' @noRd
+.item_label <- function(it) {
+  if (nzchar(it@label)) it@label else it@name
+}
+
+#' The per-stat decimal count for a measure statistic.
+#'
+#' Count (`N`) is an integer; `sd` gets `d + 1`; everything else gets the base
+#' `d`. A percentage is handled in `.fmt_count_cell` (always 1 dp).
+#' @noRd
+.stat_decimals <- function(stat_name, d) {
+  if (stat_name == "N") {
+    return(0L)
+  }
+  if (stat_name == "sd") {
+    return(d + 1L)
+  }
+  d
+}
+
+#' The base decimal precision `d` from the object's options (default 1).
+#' @noRd
+.decimals_opt <- function(object) {
+  d <- object@options$decimals
+  if (is.null(d) || length(d) != 1L || is.na(d)) {
+    return(.DECIMALS_DEFAULT)
+  }
+  as.integer(d)
+}
+
+# ---- render_rtf -----------------------------------------------------------
+
+#' Render an ARD to a byte-deterministic RTF table (the golden gate)
+#'
+#' Pivot the ARD to a wide display frame with [render_display()], then push it
+#' through 'tabular' -- `cols()` / `col_spec()` (decimal alignment on the arm
+#' columns), a hand-built `headers()` treatment-group banner (pivot emits no
+#' spanners), `tabular(titles =, footnotes =)`, and `emit()` -- to an RTF file
+#' at `path`. A footnote is always present, which keeps the RTF byte-
+#' deterministic (the 'tabular' RTF backend embeds no timestamp).
+#'
+#' @details
+#' **Banner built by hand.** `render_display()` produces arm columns named by
+#' the arm level literal; there are no spanners in the wide frame, so the
+#' `"Treatment Group"` header band is constructed here from those column names.
+#'
+#' **Deterministic by construction.** The 'tabular' footnoted RTF carries no
+#' date/time, so two renders of the same object are byte-identical -- the golden
+#' is a stable oracle with no timestamp to freeze.
+#'
+#' @param ard *The Analysis Results Data.* `<card>: required`. From
+#'   [build_ard()].
+#' @param object *The configured output.* `<object>: required`. Supplies the
+#'   table `title`, the display `options`, and any `footnotes`.
+#' @param path *Destination RTF path.* `<character(1)>: required`. Must end in
+#'   `.rtf`; the parent directory must exist.
+#'
+#' @return *`<character(1)>`.* The `path`, invisibly.
+#'
+#' @examples
+#' # ---- Example 1: render demographics to RTF ----
+#' #
+#' # The full seam: build the ARD, then render it to a byte-deterministic RTF.
+#' df <- data.frame(
+#'   USUBJID = sprintf("S%02d", 1:6),
+#'   TRT01P = c("A", "B", "A", "B", "A", "B"),
+#'   AGE = c(30, 40, 50, 60, 55, 33),
+#'   SEX = c("M", "F", "M", "F", "F", "M"),
+#'   stringsAsFactors = FALSE
+#' )
+#' pq <- tempfile(fileext = ".parquet")
+#' nanoparquet::write_parquet(df, pq)
+#' con <- engine_open()
+#' register_dataset(con, "ADSL", pq)
+#' obj <- object(
+#'   id = "t1", type = "summary", dataset = "ADSL",
+#'   title = "Demographics and Baseline Characteristics",
+#'   roles = list(
+#'     role(slot = "treatment", items = list(data_item(name = "TRT01P"))),
+#'     role(slot = "summarize", items = list(
+#'       data_item(name = "AGE", label = "Age (years)", role_type = "measure"),
+#'       data_item(name = "SEX", label = "Sex", role_type = "category")
+#'     ))
+#'   )
+#' )
+#' out <- tempfile(fileext = ".rtf")
+#' render_rtf(build_ard(con, obj), obj, out)
+#' file.exists(out)
+#' engine_close(con)
+#'
+#' @seealso [render_display()] for the pure pivot this renders; [build_ard()]
+#'   for the ARD stage.
+#' @export
+render_rtf <- function(ard, object, path) {
+  .check_object(object)
+  .check_rtf_path(path)
+  disp <- render_display(ard, object)
+  arms <- setdiff(names(disp), "label")
+
+  spec <- tabular::tabular(
+    disp,
+    titles = .rtf_titles(object),
+    footnotes = .rtf_footnotes(object)
+  )
+  spec <- .apply_cols(spec, arms)
+  spec <- tabular::headers(spec, "Treatment Group" = arms)
+  tabular::emit(spec, path, format = "rtf")
+  invisible(path)
+}
+
+# ---- tabular wiring -------------------------------------------------------
+
+#' Attach per-column specs: a plain stub label, decimal-aligned arm columns.
+#' @noRd
+.apply_cols <- function(spec, arms) {
+  arm_specs <- stats::setNames(
+    lapply(arms, function(a) tabular::col_spec(label = a, align = "decimal")),
+    arms
+  )
+  col_args <- c(
+    list(spec, label = tabular::col_spec(label = "")),
+    arm_specs
+  )
+  do.call(tabular::cols, col_args)
+}
+
+#' Title lines for the RTF: the object's title, or a placeholder if blank.
+#' @noRd
+.rtf_titles <- function(object) {
+  if (nzchar(object@title)) object@title else "Summary Table"
+}
+
+#' Footnote lines: the object's footnotes, or a single default line.
+#'
+#' A footnote MUST be present so the footnoted RTF stays byte-deterministic.
+#' @noRd
+.rtf_footnotes <- function(object) {
+  if (length(object@footnotes) > 0L) {
+    return(object@footnotes)
+  }
+  "Population: all subjects."
+}
+
+# ---- guards ---------------------------------------------------------------
+
+#' Abort unless `path` is a single string ending in .rtf.
+#' @noRd
+.check_rtf_path <- function(path) {
+  if (
+    !is.character(path) || length(path) != 1L || anyNA(path) || !nzchar(path)
+  ) {
+    cli::cli_abort(
+      c(
+        "Cannot render RTF.",
+        "x" = "{.arg path} must be a single non-empty string."
+      ),
+      class = "arpillar_error_input",
+      call = rlang::caller_env()
+    )
+  }
+  if (tolower(tools::file_ext(path)) != "rtf") {
+    cli::cli_abort(
+      c(
+        "Cannot render RTF.",
+        "x" = "{.arg path} must end in {.val .rtf}; got {.val {path}}.",
+        "i" = "This stage writes only the RTF backend."
+      ),
+      class = "arpillar_error_input",
+      call = rlang::caller_env()
+    )
+  }
+  invisible(path)
+}
