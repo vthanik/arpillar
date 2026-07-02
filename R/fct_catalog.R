@@ -458,6 +458,71 @@ unload_table <- function(con, name, library = "WORK") {
   invisible(.grid_row(entry))
 }
 
+# ---- unregister -----------------------------------------------------------
+
+#' Remove a dataset from the catalog
+#'
+#' Drops a dataset from the catalog: the backing DuckDB object (a view, or a
+#' table when the dataset was materialized by [load_table()]) is dropped and the
+#' registry entry is removed, so the name no longer appears in [catalog_grid()]
+#' and can be re-registered. The inverse of [register_dataset()].
+#'
+#' @details
+#' **The source file is untouched.** Only the catalog binding is removed -- the
+#' original `.parquet` / `.xpt` on disk and any 'artoo' parquet cache remain, so
+#' the same file can be registered again. Unregistering frees any in-memory
+#' table a prior [load_table()] created.
+#'
+#' @param con *The catalog.* `<catalog>: required`. From [engine_open()].
+#' @param name *Dataset name.* `<character(1)>: required`. As listed by
+#'   [catalog_grid()].
+#' @param library *Library node.* `<character(1)>: default "WORK"`. Disambiguates
+#'   a name shared across libraries.
+#'
+#' @return *`<data.frame>`.* The catalog grid AFTER removal (zero rows once the
+#'   last dataset is gone), invisibly.
+#'
+#' @examples
+#' # ---- Example 1: register then unregister ----
+#' #
+#' # Removing the only dataset leaves an empty catalog; the parquet on disk is
+#' # untouched and can be registered again.
+#' df <- data.frame(USUBJID = c("S1", "S2"), AGE = c(40L, 55L))
+#' pq <- tempfile(fileext = ".parquet")
+#' nanoparquet::write_parquet(df, pq)
+#' con <- engine_open()
+#' register_dataset(con, "ADSL", pq)
+#' nrow(catalog_grid(con))
+#' unregister_dataset(con, "ADSL")
+#' nrow(catalog_grid(con))
+#'
+#' # ---- Example 2: re-register the same file ----
+#' #
+#' # The binding is gone, so the name is free again.
+#' register_dataset(con, "ADSL", pq)
+#' catalog_grid(con)$name
+#' engine_close(con)
+#'
+#' @seealso [register_dataset()] the inverse; [unload_table()] which only frees
+#'   memory while keeping the dataset registered.
+#' @export
+unregister_dataset <- function(con, name, library = "WORK") {
+  .check_catalog(con)
+  key <- .registry_key(library, name)
+  entry <- .require_entry(con, name, library)
+  dbcon <- con@con
+  qview <- DBI::dbQuoteIdentifier(dbcon, entry$view_name)
+  # A loaded dataset is a TABLE, an unloaded one a VIEW -- drop whichever
+  # this entry currently is.
+  if (isTRUE(entry$loaded)) {
+    DBI::dbExecute(dbcon, paste0("DROP TABLE IF EXISTS ", qview))
+  } else {
+    DBI::dbExecute(dbcon, paste0("DROP VIEW IF EXISTS ", qview))
+  }
+  rm(list = key, envir = con@registry)
+  invisible(catalog_grid(con))
+}
+
 # ---- path -----------------------------------------------------------------
 
 #' The parquet file backing a dataset

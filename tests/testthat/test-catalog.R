@@ -112,6 +112,47 @@ test_that("load_table / unload_table flip the loaded flag and byte accounting", 
   expect_no_error(load_table(con, "ADSL"))
 })
 
+test_that("unregister_dataset removes a dataset and frees the name for re-use", {
+  dir <- withr::local_tempdir()
+  pq <- .write_adsl(dir)
+  con <- engine_open()
+  withr::defer(engine_close(con))
+  register_dataset(con, "ADSL", pq)
+  register_dataset(con, "ADAE", pq)
+  expect_equal(nrow(catalog_grid(con)), 2L)
+
+  grid <- unregister_dataset(con, "ADSL")
+  expect_equal(nrow(grid), 1L)
+  expect_identical(catalog_grid(con)$name, "ADAE")
+
+  # The name is free again -- the source file was never touched.
+  expect_true(file.exists(pq))
+  expect_no_error(register_dataset(con, "ADSL", pq))
+  expect_equal(nrow(catalog_grid(con)), 2L)
+})
+
+test_that("unregister_dataset drops a LOADED dataset's in-memory table too", {
+  dir <- withr::local_tempdir()
+  pq <- .write_adsl(dir)
+  con <- engine_open()
+  withr::defer(engine_close(con))
+  register_dataset(con, "ADSL", pq)
+  load_table(con, "ADSL")
+  expect_true(catalog_grid(con)$loaded)
+
+  expect_no_error(unregister_dataset(con, "ADSL"))
+  expect_equal(nrow(catalog_grid(con)), 0L)
+})
+
+test_that("unregister_dataset on an unknown name aborts", {
+  con <- engine_open()
+  withr::defer(engine_close(con))
+  expect_error(
+    unregister_dataset(con, "NOPE"),
+    class = "arpillar_error_input"
+  )
+})
+
 test_that("duplicate (library, name) registration aborts", {
   dir <- withr::local_tempdir()
   pq <- .write_adsl(dir)
