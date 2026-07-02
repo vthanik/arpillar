@@ -25,6 +25,7 @@ Imports:
     tabular
 Suggests:
     callr,
+    htmltools,
     nanoparquet,
     testthat (>= 3.0.0),
     vdiffr,

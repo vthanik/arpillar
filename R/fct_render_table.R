@@ -377,22 +377,101 @@ render_display <- function(ard, object) {
   as.integer(d)
 }
 
-# ---- render_rtf -----------------------------------------------------------
+# ---- render_spec -----------------------------------------------------------
 
-#' Render an ARD to a byte-deterministic RTF table (the golden gate)
+#' Build the 'tabular' spec for an ARD (the screen == paper seam)
 #'
-#' Pivot the ARD to a wide display frame with [render_display()], then push it
-#' through 'tabular' -- `cols()` / `col_spec()` (decimal alignment on the arm
-#' columns), a hand-built `headers()` treatment-group banner (pivot emits no
-#' spanners), `tabular(titles =, footnotes =)`, and `emit()` -- to an RTF file
-#' at `path`. A footnote is always present, which keeps the RTF byte-
-#' deterministic (the 'tabular' RTF backend embeds no timestamp).
+#' Pivot the ARD to a wide display frame with [render_display()], then build
+#' the 'tabular' spec that both the RTF backend and a Shiny/HTML preview render
+#' from -- `cols()` / `col_spec()` (decimal alignment on the arm columns), a
+#' hand-built `headers()` treatment-group banner (pivot emits no spanners), and
+#' `tabular(titles =, footnotes =)`. This is the ONE spec construction shared by
+#' [render_rtf()] (emits it to RTF) and any on-screen preview (renders it with
+#' `htmltools::as.tags()`) -- the two surfaces never diverge because they build
+#' from the same spec object.
 #'
 #' @details
 #' **Banner built by hand.** `render_display()` produces arm columns named by
 #' the arm level literal; there are no spanners in the wide frame, so the
 #' `"Treatment Group"` header band is constructed here from those column names.
 #'
+#' **No emit.** This function stops at the spec; it never touches a file path
+#' or a backend format. [render_rtf()] is the emit leg: guard the path, call
+#' this function, then `tabular::emit(spec, path, format = "rtf")`.
+#'
+#' @param ard *The Analysis Results Data.* `<card>: required`. From
+#'   [build_ard()].
+#' @param object *The configured output.* `<object>: required`. Supplies the
+#'   table `title`, the display `options`, and any `footnotes`.
+#'
+#' @return *`<tabular::tabular_spec>`.* The assembled spec. Feed it to
+#'   `tabular::emit()` for a file backend, or `htmltools::as.tags()` for an
+#'   on-screen preview.
+#'
+#' @examples
+#' # ---- Example 1: build a demographics spec and preview it as HTML tags ----
+#' #
+#' # The same spec [render_rtf()] emits to paper, previewed on screen instead.
+#' df <- data.frame(
+#'   USUBJID = sprintf("S%02d", 1:6),
+#'   TRT01P = c("A", "B", "A", "B", "A", "B"),
+#'   AGE = c(30, 40, 50, 60, 55, 33),
+#'   SEX = c("M", "F", "M", "F", "F", "M"),
+#'   stringsAsFactors = FALSE
+#' )
+#' pq <- tempfile(fileext = ".parquet")
+#' nanoparquet::write_parquet(df, pq)
+#' con <- engine_open()
+#' register_dataset(con, "ADSL", pq)
+#' obj <- object(
+#'   id = "t1", type = "summary", dataset = "ADSL",
+#'   title = "Demographics and Baseline Characteristics",
+#'   roles = list(
+#'     role(slot = "treatment", items = list(data_item(name = "TRT01P"))),
+#'     role(slot = "summarize", items = list(
+#'       data_item(name = "AGE", label = "Age (years)", role_type = "measure"),
+#'       data_item(name = "SEX", label = "Sex", role_type = "category")
+#'     ))
+#'   )
+#' )
+#' spec <- render_spec(build_ard(con, obj), obj)
+#' tabular::is_tabular_spec(spec)
+#' engine_close(con)
+#'
+#' # ---- Example 2: emit that same spec to RTF, byte-for-byte via render_rtf ----
+#' #
+#' # render_rtf() is `render_spec()` plus a path guard and `tabular::emit()` --
+#' # emitting the spec yourself matches render_rtf()'s output exactly.
+#' out <- tempfile(fileext = ".rtf")
+#' tabular::emit(spec, out, format = "rtf")
+#' file.exists(out)
+#'
+#' @seealso [render_rtf()] for the emit leg built on this spec;
+#'   [render_display()] for the pure pivot this assembles from.
+#' @export
+render_spec <- function(ard, object) {
+  disp <- render_display(ard, object)
+  arms <- setdiff(names(disp), "label")
+
+  spec <- tabular::tabular(
+    disp,
+    titles = .rtf_titles(object),
+    footnotes = .rtf_footnotes(object)
+  )
+  spec <- .apply_cols(spec, arms)
+  tabular::headers(spec, "Treatment Group" = arms)
+}
+
+# ---- render_rtf -----------------------------------------------------------
+
+#' Render an ARD to a byte-deterministic RTF table (the golden gate)
+#'
+#' Build the 'tabular' spec with [render_spec()] and emit it to an RTF file at
+#' `path` -- the emit leg of the screen == paper seam. A footnote is always
+#' present, which keeps the RTF byte-deterministic (the 'tabular' RTF backend
+#' embeds no timestamp).
+#'
+#' @details
 #' **Deterministic by construction.** The 'tabular' footnoted RTF carries no
 #' date/time, so two renders of the same object are byte-identical -- the golden
 #' is a stable oracle with no timestamp to freeze.
@@ -437,22 +516,12 @@ render_display <- function(ard, object) {
 #' file.exists(out)
 #' engine_close(con)
 #'
-#' @seealso [render_display()] for the pure pivot this renders; [build_ard()]
-#'   for the ARD stage.
+#' @seealso [render_spec()] for the spec this emits; [render_display()] for the
+#'   pure pivot underneath it; [build_ard()] for the ARD stage.
 #' @export
 render_rtf <- function(ard, object, path) {
-  .check_object(object)
   .check_rtf_path(path)
-  disp <- render_display(ard, object)
-  arms <- setdiff(names(disp), "label")
-
-  spec <- tabular::tabular(
-    disp,
-    titles = .rtf_titles(object),
-    footnotes = .rtf_footnotes(object)
-  )
-  spec <- .apply_cols(spec, arms)
-  spec <- tabular::headers(spec, "Treatment Group" = arms)
+  spec <- render_spec(ard, object)
   tabular::emit(spec, path, format = "rtf")
   invisible(path)
 }

@@ -20,18 +20,12 @@ table \code{title}, the display \code{options}, and any \code{footnotes}.}
 \emph{\verb{<character(1)>}.} The \code{path}, invisibly.
 }
 \description{
-Pivot the ARD to a wide display frame with \code{\link[=render_display]{render_display()}}, then push it
-through 'tabular' -- \code{cols()} / \code{col_spec()} (decimal alignment on the arm
-columns), a hand-built \code{headers()} treatment-group banner (pivot emits no
-spanners), \code{tabular(titles =, footnotes =)}, and \code{emit()} -- to an RTF file
-at \code{path}. A footnote is always present, which keeps the RTF byte-
-deterministic (the 'tabular' RTF backend embeds no timestamp).
+Build the 'tabular' spec with \code{\link[=render_spec]{render_spec()}} and emit it to an RTF file at
+\code{path} -- the emit leg of the screen == paper seam. A footnote is always
+present, which keeps the RTF byte-deterministic (the 'tabular' RTF backend
+embeds no timestamp).
 }
 \details{
-\strong{Banner built by hand.} \code{render_display()} produces arm columns named by
-the arm level literal; there are no spanners in the wide frame, so the
-\code{"Treatment Group"} header band is constructed here from those column names.
-
 \strong{Deterministic by construction.} The 'tabular' footnoted RTF carries no
 date/time, so two renders of the same object are byte-identical -- the golden
 is a stable oracle with no timestamp to freeze.
@@ -69,6 +63,6 @@ engine_close(con)
 
 }
 \seealso{
-\code{\link[=render_display]{render_display()}} for the pure pivot this renders; \code{\link[=build_ard]{build_ard()}}
-for the ARD stage.
+\code{\link[=render_spec]{render_spec()}} for the spec this emits; \code{\link[=render_display]{render_display()}} for the
+pure pivot underneath it; \code{\link[=build_ard]{build_ard()}} for the ARD stage.
 }

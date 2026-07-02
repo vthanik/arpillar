@@ -171,3 +171,61 @@ test_that("render_rtf rejects a non-.rtf path with class arpillar_error_input", 
     class = "arpillar_error_input"
   )
 })
+
+test_that("render_spec returns the same spec render_rtf emits (byte gate)", {
+  skip_if_not_installed("nanoparquet")
+  # This file builds its fixture INSIDE each test_that (there is no shared
+  # file-scope con/obj) -- mirror that pattern here.
+  dir <- withr::local_tempdir()
+  df <- data.frame(
+    USUBJID = sprintf("S%02d", 1:8),
+    TRT01P = rep(c("A", "B"), 4),
+    AGE = c(30, 40, 50, 60, 55, 33, 44, 51),
+    SEX = c("M", "F", "M", "F", "F", "M", "M", "F"),
+    stringsAsFactors = FALSE
+  )
+  pq <- file.path(dir, "adsl.parquet")
+  nanoparquet::write_parquet(df, pq)
+  con <- engine_open()
+  withr::defer(engine_close(con))
+  register_dataset(con, "ADSL", pq)
+  obj <- object(
+    id = "t1",
+    type = "summary",
+    dataset = "ADSL",
+    title = "Demographics",
+    roles = list(
+      role(slot = "treatment", items = list(data_item(name = "TRT01P"))),
+      role(
+        slot = "summarize",
+        items = list(
+          data_item(name = "AGE", role_type = "measure"),
+          data_item(name = "SEX", role_type = "category")
+        )
+      )
+    )
+  )
+
+  ard <- build_ard(con, obj)
+  spec <- render_spec(ard, obj)
+  # tabular's spec is S7; its class vector is "tabular::tabular_spec", not the
+  # bare "tabular_spec" -- assert via tabular's own exported predicate (which
+  # is itself `S7::S7_inherits(x, tabular_spec)` under the hood), not
+  # `expect_s3_class(bare-name)` and not a `:::`-reach at an unexported class.
+  expect_true(tabular::is_tabular_spec(spec))
+
+  # as.tags is the Shiny embed seam -- must return renderable tags.
+  tags <- htmltools::as.tags(spec)
+  expect_s3_class(tags, "shiny.tag.list")
+  expect_match(as.character(tags), "tabular-doc", fixed = TRUE)
+
+  # emitting the spec ourselves == render_rtf byte-for-byte.
+  a <- file.path(dir, "a.rtf")
+  b <- file.path(dir, "b.rtf")
+  render_rtf(ard, obj, a)
+  tabular::emit(spec, b, format = "rtf")
+  expect_identical(
+    readBin(a, "raw", file.info(a)$size),
+    readBin(b, "raw", file.info(b)$size)
+  )
+})
