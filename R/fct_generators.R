@@ -1,96 +1,82 @@
-# The declarative output-template registry.
+# The declarative generator + option-schema registry.
 #
-# Templates are the single contract three UI surfaces share: the Outputs rail
-# (what can be added), the Roles pane (which slots exist and what they accept),
-# and the Options pane (which knobs exist, their kinds and defaults). The slot
-# names and option keys are pinned to what the render legs actually extract --
-# they are the render contract, not a UI convenience.
+# A generator is a reusable engine macro: one row per `object@type` a render
+# leg dispatches on. Generators are the single contract three UI surfaces
+# share: the Outputs rail (what render types exist), the Roles pane (which
+# slots exist and what they accept), and the Options pane (which knobs exist,
+# their kinds and defaults). The slot names and option keys are pinned to
+# what the render legs actually extract -- they are the render contract, not
+# a UI convenience. Named starting configs built ON TOP of a generator live
+# in `presets()` (see fct_presets.R); generators alone never carry variable
+# names, filters, or a TLF number.
 
 .SLOT <- function(slot, label, accepts, min = 1L, max = 1L) {
   list(slot = slot, label = label, accepts = accepts, min = min, max = max)
 }
 
-.TEMPLATES <- list(
-  demographics = list(
-    id = "demographics",
-    label = "Demographics Summary",
+.GENERATORS <- list(
+  summary = list(
+    id = "summary",
+    label = "Summary Statistics",
     kind = "table",
-    type = "summary",
     description = "Descriptive statistics and counts by treatment arm.",
     slots = list(
       .SLOT("treatment", "Treatment arms", "category"),
       .SLOT("summarize", "Summarize", c("measure", "category"), 1L, Inf)
-    ),
-    title = "Demographics and Baseline Characteristics",
-    footnotes = "Safety Population."
+    )
   ),
   crosstab = list(
     id = "crosstab",
     label = "Categorical Crosstab",
     kind = "table",
-    type = "crosstab",
     description = "Counts and percentages of categories by treatment arm.",
     slots = list(
       .SLOT("treatment", "Treatment arms", "category"),
       .SLOT("summarize", "Tabulate", "category", 1L, Inf)
-    ),
-    title = "Summary of Categorical Variables",
-    footnotes = "Safety Population."
-  ),
-  mean_line = list(
-    id = "mean_line",
-    label = "Mean Over Time",
-    kind = "figure",
-    type = "line",
-    description = "Mean with interval by visit and treatment arm.",
-    slots = list(
-      .SLOT("x", "X axis (visit)", c("category", "date")),
-      .SLOT("y", "Analysis value", "measure"),
-      .SLOT("group", "Treatment arms", "category")
-    ),
-    title = "Mean Over Time",
-    footnotes = character(0)
-  ),
-  box = list(
-    id = "box",
-    label = "Box Plot",
-    kind = "figure",
-    type = "box",
-    description = "Distribution of a measure by group and treatment arm.",
-    slots = list(
-      .SLOT("x", "X axis", c("category", "date")),
-      .SLOT("y", "Analysis value", "measure"),
-      .SLOT("group", "Treatment arms", "category")
-    ),
-    title = "Distribution by Treatment",
-    footnotes = character(0)
-  ),
-  km = list(
-    id = "km",
-    label = "Kaplan-Meier",
-    kind = "figure",
-    type = "km",
-    description = "Survival curve with at-risk table by treatment arm.",
-    slots = list(
-      .SLOT("time", "Time to event", "measure"),
-      .SLOT("censor", "Censor flag", c("measure", "category")),
-      .SLOT("group", "Treatment arms", "category")
-    ),
-    title = "Kaplan-Meier Estimate",
-    footnotes = character(0)
+    )
   ),
   occurrence = list(
     id = "occurrence",
     label = "Adverse Event Incidence",
     kind = "table",
-    type = "occurrence",
     description = "Subject-level AE incidence by SOC/PT hierarchy and treatment arm.",
     slots = list(
       .SLOT("treatment", "Treatment arms", "category"),
-      .SLOT("hierarchy", "Hierarchy (SOC > PT)", "category", 1L, 2L)
-    ),
-    title = "Adverse Events by System Organ Class and Preferred Term",
-    footnotes = "Safety Population."
+      .SLOT("hierarchy", "Hierarchy (SOC > PT)", "category", 1L, Inf)
+    )
+  ),
+  km = list(
+    id = "km",
+    label = "Kaplan-Meier",
+    kind = "figure",
+    description = "Survival curve with at-risk table by treatment arm.",
+    slots = list(
+      .SLOT("time", "Time to event", "measure"),
+      .SLOT("censor", "Censor flag", c("measure", "category")),
+      .SLOT("group", "Treatment arms", "category")
+    )
+  ),
+  line = list(
+    id = "line",
+    label = "Mean Over Time",
+    kind = "figure",
+    description = "Mean with interval by visit and treatment arm.",
+    slots = list(
+      .SLOT("x", "X axis (visit)", c("category", "date")),
+      .SLOT("y", "Analysis value", "measure"),
+      .SLOT("group", "Treatment arms", "category")
+    )
+  ),
+  box = list(
+    id = "box",
+    label = "Box Plot",
+    kind = "figure",
+    description = "Distribution of a measure by group and treatment arm.",
+    slots = list(
+      .SLOT("x", "X axis", c("category", "date")),
+      .SLOT("y", "Analysis value", "measure"),
+      .SLOT("group", "Treatment arms", "category")
+    )
   )
 )
 
@@ -177,76 +163,85 @@
   )
 )
 
-# ---- templates / template --------------------------------------------------
+# ---- generators / generator -------------------------------------------------
 
-#' List every registered output template
+#' List every registered output generator
 #'
-#' Returns the full v1 template registry: one entry per output an "Add output"
-#' rail can offer, keyed by its `id`. Each entry is a plain list describing the
-#' output's `kind` (table or figure), the `type` its render leg dispatches on,
-#' and the ordered `slots` a Roles pane must collect before the output can
-#' build. Static and side-effect free -- no catalog, no database.
+#' Returns the full v1 generator registry: one entry per engine macro an
+#' "Add output" rail can offer, keyed by the exact `type` string its render
+#' leg dispatches on (`object@type`). Each entry is a plain list describing
+#' the output's `kind` (table or figure) and the ordered `slots` a Roles pane
+#' must collect before the output can build. Static and side-effect free --
+#' no catalog, no database. A generator never carries variable names, a
+#' title, or a TLF number; those live in a [presets()] entry built on top of
+#' a generator.
 #'
-#' @return *`<list>`.* Named by template `id`, in registry order
-#'   (`"demographics"`, `"crosstab"`, `"mean_line"`, `"box"`, `"km"`). Each
-#'   element has the shape documented at [template()].
+#' @return *`<list>`.* Named by generator `id` (= `type`), in registry order
+#'   (`"summary"`, `"crosstab"`, `"occurrence"`, `"km"`, `"line"`, `"box"`).
+#'   Each element has the shape documented at [generator()].
 #'
 #' @examples
-#' # ---- Example 1: list every template's id and kind ----
+#' # ---- Example 1: list every generator's id and kind ----
 #' #
 #' # The Outputs rail groups on `kind` ("table" vs "figure") and labels each
 #' # entry with `label`.
-#' tp <- templates()
+#' gs <- generators()
 #' data.frame(
-#'   id = vapply(tp, `[[`, "", "id"),
-#'   kind = vapply(tp, `[[`, "", "kind"),
-#'   label = vapply(tp, `[[`, "", "label")
+#'   id = vapply(gs, `[[`, "", "id"),
+#'   kind = vapply(gs, `[[`, "", "kind"),
+#'   label = vapply(gs, `[[`, "", "label")
 #' )
 #'
-#' # ---- Example 2: how many role slots each template needs ----
+#' # ---- Example 2: how many role slots each generator needs ----
 #' #
-#' # A table template (demographics) and a figure template (km) both surface a
+#' # A table generator (summary) and a figure generator (km) both surface a
 #' # `slots` list; counting them sizes the Roles pane before any single
-#' # template is opened.
-#' vapply(tp, function(t) length(t$slots), integer(1))
+#' # generator is opened.
+#' vapply(gs, function(g) length(g$slots), integer(1))
 #'
-#' @seealso [template()] to fetch a single template by id; [option_schema()]
-#'   for a template's option knobs; [build_ard()] for the render leg the
-#'   `summarize`/`treatment` slots feed.
+#' @seealso
+#' **Single lookup:** [generator()] to fetch one generator by id.
+#'
+#' **Starting configs:** [presets()], [preset()] for named configs built on
+#' top of a generator (variable prefill, title, TLF number).
+#'
+#' **Downstream:** [option_schema()] for a generator's option knobs;
+#' [build_ard()] for the render leg the `summarize`/`treatment` slots feed.
 #' @export
-templates <- function() {
-  .TEMPLATES
+generators <- function() {
+  .GENERATORS
 }
 
-#' Look up one output template by id
+#' Look up one output generator by id
 #'
-#' Fetches a single entry from the [templates()] registry: the template's
-#' display metadata (`label`, `description`, default `title`/`footnotes`) and
-#' its ordered `slots`, each naming the exact role-slot string the render leg
-#' extracts (e.g. `"treatment"`, `"summarize"`, `"x"`, `"y"`, `"group"`,
+#' Fetches a single entry from the [generators()] registry: the generator's
+#' display metadata (`label`, `description`) and its ordered `slots`, each
+#' naming the exact role-slot string the render leg extracts (e.g.
+#' `"treatment"`, `"summarize"`, `"hierarchy"`, `"x"`, `"y"`, `"group"`,
 #' `"time"`, `"censor"`). A Roles pane builds its inputs directly off
 #' `slots` -- the slot names here ARE the contract, not a UI convenience.
 #'
-#' @param id *Template identifier.* `<character(1)>: required`. One of
-#'   `names(templates())`, e.g. `"demographics"` or `"km"`.
+#' @param id *Generator identifier.* `<character(1)>: required`. One of
+#'   `names(generators())`, e.g. `"summary"` or `"km"` -- the exact
+#'   `object@type` string the render leg dispatches on.
 #'
 #'   **Restriction:** an unknown `id` aborts with class
 #'   `arpillar_error_input`; it never returns `NULL`.
 #'
-#' @return *`<list>`.* One template: `id`, `label`, `kind`
-#'   (`"table"`/`"figure"`), `type`, `description`, `slots` (a list of
-#'   `list(slot, label, accepts, min, max)`), `title`, `footnotes`.
+#' @return *`<list>`.* One generator: `id`, `label`, `kind`
+#'   (`"table"`/`"figure"`), `description`, `slots` (a list of
+#'   `list(slot, label, accepts, min, max)`).
 #'
 #' @examples
-#' # ---- Example 1: the slots a Demographics table needs ----
+#' # ---- Example 1: the slots a Summary Statistics table needs ----
 #' #
-#' # `slot` is the exact role-slot string `build_ard()` reads; `accepts` limits
-#' # what kind of `data_item` a Roles pane may drop into that slot.
-#' demo <- template("demographics")
+#' # `slot` is the exact role-slot string `build_ard()` reads; `accepts`
+#' # limits what kind of `data_item` a Roles pane may drop into that slot.
+#' summ <- generator("summary")
 #' data.frame(
-#'   slot = vapply(demo$slots, `[[`, "", "slot"),
-#'   min = vapply(demo$slots, `[[`, 0L, "min"),
-#'   max = vapply(demo$slots, function(s) as.character(s$max), "")
+#'   slot = vapply(summ$slots, `[[`, "", "slot"),
+#'   min = vapply(summ$slots, `[[`, 0L, "min"),
+#'   max = vapply(summ$slots, function(s) as.character(s$max), "")
 #' )
 #'
 #' # ---- Example 2: an unknown id aborts instead of returning NULL ----
@@ -254,29 +249,35 @@ templates <- function() {
 #' # A typo'd id is a caller bug, not a "not found -> NULL" case, so a Roles
 #' # pane never silently renders zero slots.
 #' tryCatch(
-#'   template("waterfall"),
+#'   generator("waterfall"),
 #'   arpillar_error_input = function(e) conditionMessage(e)
 #' )
 #'
-#' @seealso [templates()] for the full registry; [option_schema()] for the
-#'   template's option knobs; [build_ard()] which consumes the `treatment` /
-#'   `summarize` slots this returns.
+#' @seealso
+#' **Registry:** [generators()] for the full registry.
+#'
+#' **Starting configs:** [preset()] for a named config built on this
+#' generator.
+#'
+#' **Downstream:** [option_schema()] for the generator's option knobs;
+#' [build_ard()] which consumes the `treatment` / `summarize` slots this
+#' returns.
 #' @export
-template <- function(id) {
+generator <- function(id) {
   .check_scalar_chr(id, "id")
-  t <- .TEMPLATES[[id]]
-  if (is.null(t)) {
+  g <- .GENERATORS[[id]]
+  if (is.null(g)) {
     cli::cli_abort(
       c(
-        "Unknown output template.",
-        "x" = "No template is named {.val {id}}.",
-        "i" = "Available: {.val {names(.TEMPLATES)}}."
+        "Unknown output generator.",
+        "x" = "No generator is named {.val {id}}.",
+        "i" = "Available: {.val {names(.GENERATORS)}}."
       ),
       class = "arpillar_error_input",
       call = rlang::caller_env()
     )
   }
-  t
+  g
 }
 
 # ---- option_schema ----------------------------------------------------------
@@ -291,8 +292,8 @@ template <- function(id) {
 #' pinned to the render leg's own default, never guessed.
 #'
 #' @param type *Render type.* `<character(1)>: required`. One of
-#'   `"summary"`, `"crosstab"`, `"line"`, `"box"`, `"km"` (a template's `type`
-#'   field, see [template()]).
+#'   `"summary"`, `"crosstab"`, `"occurrence"`, `"line"`, `"box"`, `"km"` (a
+#'   generator's `id`, see [generator()]).
 #'
 #'   **Restriction:** a type with no options schema (not renderable, or not
 #'   yet wired) aborts with class `arpillar_error_input`.
@@ -326,8 +327,11 @@ template <- function(id) {
 #' line <- option_schema("line")
 #' line$choices[[match("palette", line$key)]]
 #'
-#' @seealso [template()] for the output the options belong to; [render_rtf()],
-#'   [render_ggplot()] for the render legs these keys feed.
+#' @seealso
+#' **Output identity:** [generator()] for the output the options belong to.
+#'
+#' **Downstream:** [render_rtf()], [render_ggplot()] for the render legs
+#' these keys feed.
 #' @export
 option_schema <- function(type) {
   .check_scalar_chr(type, "type")
