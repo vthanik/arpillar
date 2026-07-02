@@ -11,10 +11,16 @@
 #   * "treatment" (a.k.a. "group") -- the single by-arm split variable.
 #   * "summarize" -- an ORDERED mix of measure + category items; measures get
 #     ard_summary stats, categories get ard_tabulate n/percent.
+#   * "hierarchy" (type = "occurrence" only) -- an ORDERED list of 1 or 2
+#     classification items (e.g. AEBODSYS, AEDECOD); the first item is the top
+#     level (SOC), the second the leaf (PT). Feeds ard_stack_hierarchical.
 #   * "population" is expressed as `object@filters` (a structured filter list),
 #     scoping which rows enter the ARD; the categorical percent BASE is the
 #     population N per arm, so the (N=) header and the % denominator agree under
-#     missingness.
+#     missingness. An "occurrence" object additionally names a SECOND, subject-
+#     level dataset via `object@options$population` -- the event-level dataset
+#     (`object@dataset`) cannot supply its own denominator (a subject with 3 AE
+#     rows would inflate N); see `.pop_dataset()`.
 #
 # Column visibility (hardening report section 5.2): only the columns the roles
 # and filters name are pulled from DuckDB -- never the whole dataset.
@@ -57,8 +63,10 @@
 #' @param con *The catalog.* `<catalog>: required`. From [engine_open()].
 #' @param object *A configured output.* `<object>: required`. Must bind a
 #'   `dataset`, expose a single-item `"treatment"`/`"group"` role, and (for
-#'   `type = "summary"`) a `"summarize"` role or (for `type = "crosstab"`) a
-#'   `"row"`/`"summarize"` category role.
+#'   `type = "summary"`) a `"summarize"` role, (for `type = "crosstab"`) a
+#'   `"row"`/`"summarize"` category role, or (for `type = "occurrence"`) a
+#'   `"hierarchy"` role of 1-2 ordered classification items plus
+#'   `options$population` naming a second, subject-level registered dataset.
 #'
 #' @return *`<card>`.* A 'cards' ARD tibble (class `card`): one row per
 #'   variable x arm x statistic, ready for the display stage.
@@ -101,6 +109,10 @@ build_ard <- function(con, object) {
   .check_catalog(con)
   .check_object(object)
 
+  if (object@type == "occurrence") {
+    return(.build_ard_occurrence(con, object))
+  }
+
   arm <- .arm_var(object)
   items <- .summarize_items(object)
   vars <- vapply(items, function(it) it@name, character(1))
@@ -119,13 +131,45 @@ build_ard <- function(con, object) {
       c(
         "Cannot build an ARD for this output.",
         "x" = "Unsupported {.arg type} {.val {object@type}}.",
-        "i" = "This stage handles {.val summary} and {.val crosstab}."
+        "i" = "This stage handles {.val summary}, {.val crosstab}, and {.val occurrence}."
       ),
       class = "arpillar_error_input",
       call = rlang::caller_env()
     )
   )
   ard
+}
+
+#' Build an occurrence ARD: two datasets, a hierarchy, subject-level incidence.
+#'
+#' An "occurrence" object has a DIFFERENT shape from summary/crosstab: its
+#' `@dataset` is the EVENT-level frame (e.g. ADAE, several rows per subject),
+#' and it needs a SECOND, subject-level frame (`options$population`, e.g.
+#' ADSL) as the incidence denominator -- reusing the event frame as its own
+#' denominator would count a multi-event subject's arm N once per event row,
+#' not once per subject. This helper is dispatched from `build_ard()` BEFORE
+#' the generic `.summarize_items()` pull, which would otherwise abort (an
+#' occurrence object has no `"summarize"` role at all).
+#' @noRd
+.build_ard_occurrence <- function(con, object) {
+  arm <- .arm_var(object)
+  hier_items <- .hierarchy_items(object)
+  hier_vars <- vapply(hier_items, function(it) it@name, character(1))
+  id <- .subject_id_var(object)
+
+  # `id` is required on BOTH pulls: ard_stack_hierarchical's `id =` selects a
+  # column of `data` (the event frame) to dedup subjects within each
+  # hierarchy node; `denominator`'s own `id` (below) gates the by-var
+  # univariate N.
+  needed <- unique(c(arm, hier_vars, id))
+  data <- .collect_filtered(con, object@dataset, needed, object@filters)
+  .require_present(needed, names(data), object@dataset)
+
+  pop_dataset <- .pop_dataset(object)
+  pop_data <- .collect_filtered(con, pop_dataset, c(id, arm), list())
+  .require_present(c(id, arm), names(pop_data), pop_dataset)
+
+  .ard_occurrence(data, hier_vars, arm, pop_data, id)
 }
 
 # ---- type legs ------------------------------------------------------------
@@ -163,6 +207,27 @@ build_ard <- function(con, object) {
   }
   quos <- lapply(cats, function(it) .tabulate_call(it, data))
   .stack_by_arm(data, quos, arm)
+}
+
+#' A SOC>PT (or PT-only) subject-level AE incidence ARD.
+#'
+#' Unlike `.ard_summary()`/`.ard_crosstab()`, this calls
+#' `cards::ard_stack_hierarchical()` directly rather than going through
+#' `ard_stack()` -- hierarchical stacking is already one self-contained call,
+#' not several inner calls to splice together. `hier_vars[1]` is the top level
+#' (SOC); a subject with multiple event rows under one hierarchy node is
+#' counted once there (cards' own last-row-per-group dedup, keyed on `id`).
+#' `pop_data` (a SEPARATE, subject-level frame) supplies the arm N denominator
+#' -- see `.build_ard_occurrence()` for why it cannot be `data` itself.
+#' @noRd
+.ard_occurrence <- function(data, hier_vars, arm, pop_data, id) {
+  cards::ard_stack_hierarchical(
+    data,
+    variables = cards::all_of(hier_vars),
+    by = cards::all_of(arm),
+    denominator = pop_data,
+    id = cards::all_of(id)
+  )
 }
 
 # ---- cards call builders --------------------------------------------------
@@ -264,6 +329,76 @@ build_ard <- function(con, object) {
     )
   }
   r@items
+}
+
+#' The ordered hierarchy items for an occurrence output (1-2 levels, v1).
+#'
+#' Reads a dedicated `"hierarchy"` role slot -- NOT role_type-gated (a
+#' hierarchy item is any classification variable, e.g. AEBODSYS/AEDECOD, so it
+#' does not need a new `data_item@role_type` value). Order is the nesting
+#' order: item 1 is the top level (SOC), item 2 (if present) the leaf (PT). v1
+#' supports 1 or 2 levels only; 3+ aborts with a clear "not supported yet"
+#' message (the underlying cards call is N-capable, but the display walk in
+#' `render_display()` is built for <=2 levels).
+#' @noRd
+.hierarchy_items <- function(object) {
+  r <- .find_role(object, "hierarchy")
+  if (is.null(r) || length(r@items) == 0L) {
+    cli::cli_abort(
+      c(
+        "Cannot build an ARD.",
+        "x" = "The output has no {.val hierarchy} role with any variable.",
+        "i" = "Add 1 or 2 ordered classification variables (e.g. SOC, PT)."
+      ),
+      class = "arpillar_error_input",
+      call = rlang::caller_env(2L)
+    )
+  }
+  if (length(r@items) > 2L) {
+    cli::cli_abort(
+      c(
+        "Cannot build an ARD.",
+        "x" = "The {.val hierarchy} role holds {length(r@items)} levels.",
+        "i" = "3 or more hierarchy levels are not supported yet; use 1 or 2."
+      ),
+      class = "arpillar_error_input",
+      call = rlang::caller_env(2L)
+    )
+  }
+  r@items
+}
+
+#' The population/denominator dataset id for an occurrence output.
+#'
+#' `object@options$population` names a SECOND registered dataset (subject-
+#' level, e.g. ADSL) pulled independently of `object@dataset` (the event-level
+#' frame). Required and non-empty -- an occurrence ARD has no valid denominator
+#' without it.
+#' @noRd
+.pop_dataset <- function(object) {
+  pop <- object@options$population
+  if (is.null(pop) || length(pop) != 1L || is.na(pop) || !nzchar(pop)) {
+    cli::cli_abort(
+      c(
+        "Cannot build an ARD.",
+        "x" = "The output names no {.val population} dataset.",
+        "i" = "Set {.code options$population} to a registered subject-level dataset."
+      ),
+      class = "arpillar_error_input",
+      call = rlang::caller_env(2L)
+    )
+  }
+  pop
+}
+
+#' The subject-id column for an occurrence output; defaults to "USUBJID".
+#' @noRd
+.subject_id_var <- function(object) {
+  id <- object@options$subject_id
+  if (is.null(id) || length(id) != 1L || is.na(id) || !nzchar(id)) {
+    return("USUBJID")
+  }
+  id
 }
 
 #' First role whose slot matches any of `slots`, or NULL.

@@ -46,9 +46,11 @@
 #'   to resolve the object's dataset to its on-disk parquet path so the emitted
 #'   script runs without the live session.
 #' @param object *The output to emit.* `<object>: required`. Its `type` selects
-#'   the analysis + render leg: `"summary"`/`"crosstab"` emit an
+#'   the analysis + render leg: `"summary"`/`"crosstab"`/`"occurrence"` emit an
 #'   [build_ard()] + [render_rtf()] pair; `"line"`/`"box"`/`"km"` emit a
-#'   [render_ggplot()] + [render_figure_rtf()] pair.
+#'   [render_ggplot()] + [render_figure_rtf()] pair. An `"occurrence"` object's
+#'   second, subject-level `options$population` dataset is registered too, not
+#'   just `dataset` -- the emitted script is self-contained either way.
 #' @param path *Output file.* `<character(1)> | NULL: default NULL`. When given,
 #'   the script is written there and the path is returned invisibly; otherwise
 #'   the script string is returned.
@@ -105,19 +107,12 @@ emit_code <- function(con, object, path = NULL) {
   .check_object(object)
   .check_emit_type(object@type)
 
-  ds_path <- dataset_path(con, object@dataset)
   body <- c(
     .emit_header(object),
     "library(arpillar)",
     "",
     "con <- engine_open()",
-    paste0(
-      "register_dataset(con, ",
-      .emit_str(object@dataset),
-      ", ",
-      .emit_str(ds_path),
-      ")"
-    ),
+    .emit_dataset_registrations(con, .object_datasets(object)),
     "",
     .emit_object_assign(object),
     "",
@@ -283,7 +278,7 @@ emit_report_code <- function(con, report, path = NULL) {
 #' @noRd
 .emit_run <- function(object) {
   out <- paste0(.emit_str(paste0(object@id, ".rtf")))
-  if (object@type %in% c("summary", "crosstab")) {
+  if (object@type %in% c("summary", "crosstab", "occurrence")) {
     return(c(
       "ard <- build_ard(con, obj)",
       paste0("render_rtf(ard, obj, ", out, ")")
@@ -324,13 +319,44 @@ emit_report_code <- function(con, report, path = NULL) {
 #' `register_dataset(...)` lines for a report, one per distinct dataset.
 #'
 #' A dataset used by several outputs is registered ONCE; order follows first
-#' appearance in the document.
+#' appearance in the document. Walks EVERY dataset an object needs (not just
+#' `@dataset`) via `.object_datasets()`, so an `"occurrence"` object's second,
+#' population dataset is registered too.
 #' @noRd
 .emit_report_registrations <- function(con, objs) {
+  ds <- unlist(lapply(objs, .object_datasets), use.names = FALSE)
+  .emit_dataset_registrations(con, ds)
+}
+
+#' Every dataset id an object's emitted script must register.
+#'
+#' Ordinarily just `@dataset`; an `"occurrence"` object ALSO needs its
+#' `options$population` dataset (a second, subject-level frame -- the
+#' incidence denominator, pulled independently of the event-level `@dataset`;
+#' see `.pop_dataset()` in fct_render_ard.R). Order: `@dataset` first, then
+#' `population` (matches first-appearance order in `build_ard()`'s own pulls).
+#' @noRd
+.object_datasets <- function(object) {
+  ds <- object@dataset
+  if (identical(object@type, "occurrence")) {
+    pop <- object@options$population
+    if (!is.null(pop) && length(pop) == 1L && !is.na(pop) && nzchar(pop)) {
+      ds <- c(ds, pop)
+    }
+  }
+  ds
+}
+
+#' `register_dataset(...)` lines for a set of dataset ids, deduplicated.
+#'
+#' A dataset id repeated across objects (or an object's own `@dataset` == its
+#' `population`, degenerate but not forbidden) is registered ONCE; order
+#' follows first appearance.
+#' @noRd
+.emit_dataset_registrations <- function(con, dataset_ids) {
   seen <- character(0)
   lines <- character(0)
-  for (obj in objs) {
-    ds <- obj@dataset
+  for (ds in dataset_ids) {
     if (ds %in% seen) {
       next
     }
@@ -578,13 +604,13 @@ emit_report_code <- function(con, report, path = NULL) {
 #' type aborts with class `arpillar_error_input`.
 #' @noRd
 .check_emit_type <- function(type) {
-  ok <- c("summary", "crosstab", "line", "box", "km")
+  ok <- c("summary", "crosstab", "occurrence", "line", "box", "km")
   if (!is.character(type) || length(type) != 1L || !type %in% ok) {
     cli::cli_abort(
       c(
         "Cannot emit code for this output.",
         "x" = "Unsupported object {.arg type} {.val {type}}.",
-        "i" = "This emitter handles {.val summary}, {.val crosstab}, {.val line}, {.val box}, and {.val km}."
+        "i" = "This emitter handles {.val summary}, {.val crosstab}, {.val occurrence}, {.val line}, {.val box}, and {.val km}."
       ),
       class = "arpillar_error_input",
       call = rlang::caller_env(2L)

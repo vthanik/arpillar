@@ -11,8 +11,10 @@ build_ard(con, object)
 
 \item{object}{\emph{A configured output.} \verb{<object>: required}. Must bind a
 \code{dataset}, expose a single-item \code{"treatment"}/\code{"group"} role, and (for
-\code{type = "summary"}) a \code{"summarize"} role or (for \code{type = "crosstab"}) a
-\code{"row"}/\code{"summarize"} category role.}
+\code{type = "summary"}) a \code{"summarize"} role, (for \code{type = "crosstab"}) a
+\code{"row"}/\code{"summarize"} category role, or (for \code{type = "occurrence"}) a
+\code{"hierarchy"} role of 1-2 ordered classification items plus
+\code{options$population} naming a second, subject-level registered dataset.}
 }
 \value{
 \emph{\verb{<card>}.} A 'cards' ARD tibble (class \code{card}): one row per

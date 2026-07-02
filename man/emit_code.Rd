@@ -12,9 +12,11 @@ to resolve the object's dataset to its on-disk parquet path so the emitted
 script runs without the live session.}
 
 \item{object}{\emph{The output to emit.} \verb{<object>: required}. Its \code{type} selects
-the analysis + render leg: \code{"summary"}/\code{"crosstab"} emit an
+the analysis + render leg: \code{"summary"}/\code{"crosstab"}/\code{"occurrence"} emit an
 \code{\link[=build_ard]{build_ard()}} + \code{\link[=render_rtf]{render_rtf()}} pair; \code{"line"}/\code{"box"}/\code{"km"} emit a
-\code{\link[=render_ggplot]{render_ggplot()}} + \code{\link[=render_figure_rtf]{render_figure_rtf()}} pair.}
+\code{\link[=render_ggplot]{render_ggplot()}} + \code{\link[=render_figure_rtf]{render_figure_rtf()}} pair. An \code{"occurrence"} object's
+second, subject-level \code{options$population} dataset is registered too, not
+just \code{dataset} -- the emitted script is self-contained either way.}
 
 \item{path}{\emph{Output file.} \verb{<character(1)> | NULL: default NULL}. When given,
 the script is written there and the path is returned invisibly; otherwise

@@ -131,6 +131,10 @@ render_display <- function(ard, object) {
   .check_object(object)
   d <- as.data.frame(ard)
 
+  if (object@type == "occurrence") {
+    return(.occurrence_display(d, object))
+  }
+
   arm_var <- .arm_var(object)
   arms <- .arm_levels(d, arm_var)
   items <- .summarize_items(object)
@@ -195,6 +199,181 @@ render_display <- function(ard, object) {
     arms
   )
   do.call(rbind, c(list(header), rows, list(stringsAsFactors = FALSE)))
+}
+
+# ---- occurrence display (SOC>PT AE incidence) ------------------------------
+#
+# An occurrence display frame has the SAME column contract as summary/crosstab
+# (a `label` stub + one column per arm) but a DIFFERENT row shape: a top-level
+# (SOC) header row followed by its own indented (PT) children -- indent is
+# baked into `label` as literal leading spaces, matching the existing
+# category-block idiom (arpillar's contract, not tabular's native
+# `col_spec(usage = "group")` grouping; see fct_render_ard.R's hierarchy notes).
+# v1 supports 1 level (PT only, flat) or 2 levels (SOC>PT); N-level nesting is
+# rejected upstream by `.hierarchy_items()`.
+
+#' The occurrence display: a SOC header row + indented PT rows per arm.
+#' @noRd
+.occurrence_display <- function(d, object) {
+  arm_var <- .arm_var(object)
+  arms <- .occ_arm_levels(d, arm_var)
+  hier_items <- .hierarchy_items(object)
+  hier_vars <- vapply(hier_items, function(it) it@name, character(1))
+  sort_mode <- .hier_sort_opt(object)
+
+  if (length(hier_vars) == 1L) {
+    return(.occ_flat_block(d, hier_vars[[1L]], arms, sort_mode))
+  }
+  .occ_nested_block(d, hier_vars[[1L]], hier_vars[[2L]], arms, sort_mode)
+}
+
+#' A 1-level (PT-only) occurrence block: every row at the same depth.
+#' @noRd
+.occ_flat_block <- function(d, pt_var, arms, sort_mode) {
+  vd <- d[d$variable == pt_var, ]
+  levels <- .occ_ordered_levels(vd, arms, sort_mode)
+  rows <- lapply(levels, function(lv) {
+    cells <- vapply(arms, function(a) .fmt_count_cell(vd, a, lv), character(1))
+    .row(lv, cells, arms)
+  })
+  do.call(rbind, c(rows, list(stringsAsFactors = FALSE)))
+}
+
+#' A 2-level (SOC>PT) occurrence block: a header row per SOC, its own
+#' indented PT children immediately beneath it.
+#'
+#' The SOC that a PT belongs to is NOT expressed as a column on the ARD's
+#' hierarchical rows (cards' `ard_stack_hierarchical` does not carry a parent-
+#' link column) -- it is derived from the source event data itself: the
+#' distinct (soc, pt) pairs observed in `d`'s underlying dataset. Since a PT is
+#' recorded under exactly one SOC in the source data, this mapping is
+#' unambiguous.
+#' @noRd
+.occ_nested_block <- function(d, soc_var, pt_var, arms, sort_mode) {
+  soc_d <- d[d$variable == soc_var, ]
+  pt_d <- d[d$variable == pt_var, ]
+  parent <- .occ_parent_map(d, soc_var, pt_var)
+
+  socs <- .occ_ordered_levels(soc_d, arms, sort_mode)
+  blocks <- lapply(socs, function(soc) {
+    soc_cells <- vapply(
+      arms,
+      function(a) .fmt_count_cell(soc_d, a, soc),
+      character(1)
+    )
+    header <- .row(soc, soc_cells, arms)
+
+    pts <- names(parent)[parent == soc]
+    pts <- .occ_ordered_levels(
+      pt_d[.occ_level_in(pt_d, pts), ],
+      arms,
+      sort_mode,
+      pts
+    )
+    pt_rows <- lapply(pts, function(pt) {
+      cells <- vapply(
+        arms,
+        function(a) .fmt_count_cell(pt_d, a, pt),
+        character(1)
+      )
+      .row(paste0("  ", pt), cells, arms)
+    })
+    do.call(rbind, c(list(header), pt_rows, list(stringsAsFactors = FALSE)))
+  })
+  do.call(rbind, c(blocks, list(stringsAsFactors = FALSE)))
+}
+
+#' The PT -> SOC parent lookup, derived from the ARD's own hierarchical rows.
+#'
+#' Every hierarchical-context row for the leaf variable carries `group2`/
+#' `group2_level` -- the enclosing SOC -- alongside its own `variable_level`
+#' (the PT). Reduces to one PT -> SOC pair per distinct PT (a PT belongs to
+#' exactly one SOC).
+#' @noRd
+.occ_parent_map <- function(d, soc_var, pt_var) {
+  pt_hier <- d[d$variable == pt_var & d$context == "hierarchical", ]
+  pt <- .occ_unwrap(pt_hier$variable_level)
+  soc <- .occ_unwrap(pt_hier$group2_level)
+  keep <- !is.na(pt) & !is.na(soc)
+  stats::setNames(soc[keep], pt[keep])[!duplicated(pt[keep])]
+}
+
+#' Levels in ARD appearance order, re-ordered by `sort_mode`.
+#'
+#' `"freq"` (default) ranks by descending pooled (all-arm) incidence count,
+#' alphabetical tiebreak for a deterministic golden. `"alpha"` ranks
+#' alphabetically. `only` restricts to a given subset (preserving `sort_mode`
+#' ranking) -- used for a SOC's own PT children.
+#' @noRd
+.occ_ordered_levels <- function(vd, arms, sort_mode, only = NULL) {
+  levels <- if (is.null(only)) .level_order(vd) else only
+  if (length(levels) <= 1L) {
+    return(levels)
+  }
+  if (identical(sort_mode, "alpha")) {
+    return(levels[order(levels)])
+  }
+  mag <- vapply(levels, function(lv) .occ_pooled_n(vd, arms, lv), double(1))
+  levels[order(-mag, levels)]
+}
+
+#' The pooled (summed-across-arms) subject count `n` at one hierarchy level.
+#'
+#' A sort key only -- occurrence does not synthesize a rendered Total column
+#' (matching the existing arms-only display-frame contract).
+#' @noRd
+.occ_pooled_n <- function(vd, arms, level) {
+  sum(vapply(
+    arms,
+    function(a) {
+      n <- .stat_value_level(vd, a, level, "n")
+      if (is.na(n)) 0 else n
+    },
+    double(1)
+  ))
+}
+
+#' Logical index of `vd` rows whose `variable_level` is one of `levels`.
+#' @noRd
+.occ_level_in <- function(vd, levels) {
+  lv <- .occ_unwrap(vd$variable_level)
+  ok <- lv %in% levels
+  ok[is.na(ok)] <- FALSE
+  ok
+}
+
+#' Treatment arm levels for a HIERARCHICAL ard_stack_hierarchical() ARD.
+#'
+#' Different shape from `.arm_levels()`: the by-var univariate rows on a
+#' hierarchical ARD carry the arm as `variable == arm_var` /
+#' `variable_level`, NOT `group1 == arm_var` (that column is unused/NA on
+#' those rows) -- `.arm_levels()` would silently return character(0) here.
+#' @noRd
+.occ_arm_levels <- function(d, arm_var) {
+  ad <- d[!is.na(d$variable) & d$variable == arm_var, ]
+  lv <- .occ_unwrap(ad$variable_level)
+  lv <- lv[!is.na(lv)]
+  lv[!duplicated(lv)]
+}
+
+#' Unwrap a cards list column (each element a length-<=1 value) to character.
+#' @noRd
+.occ_unwrap <- function(x) {
+  vapply(
+    x,
+    function(v) if (length(v)) as.character(v[[1L]]) else NA_character_,
+    character(1)
+  )
+}
+
+#' The `hier_sort` display option: `"freq"` (default) or `"alpha"`.
+#' @noRd
+.hier_sort_opt <- function(object) {
+  s <- object@options$hier_sort
+  if (is.null(s) || length(s) != 1L || is.na(s) || !s %in% c("freq", "alpha")) {
+    return("freq")
+  }
+  s
 }
 
 # ---- cell formatting ------------------------------------------------------

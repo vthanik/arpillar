@@ -70,6 +70,20 @@
       n = 1L,
       what = "a treatment variable"
     )
+  ),
+  occurrence = list(
+    list(
+      id = "roles-treatment",
+      slots = c("treatment", "group"),
+      n = 1L,
+      what = "a treatment variable"
+    ),
+    list(
+      id = "roles-hierarchy",
+      slots = "hierarchy",
+      n = NA_integer_,
+      what = "at least one hierarchy level (SOC first, then PT)"
+    )
   )
 )
 
@@ -186,6 +200,19 @@ validate_output <- function(object) {
           "roles-summarize",
           "A crosstab needs at least one category variable."
         )
+      }
+    }
+    if (object@type == "occurrence") {
+      hier <- .slot_items(object, "hierarchy")
+      if (length(hier) > 2L) {
+        add(
+          "roles-hierarchy",
+          "3 or more hierarchy levels are not supported yet; use 1 or 2."
+        )
+      }
+      pop <- object@options$population
+      if (is.null(pop) || length(pop) != 1L || is.na(pop) || !nzchar(pop)) {
+        add("population", "Choose a population (denominator) dataset.")
       }
     }
   }

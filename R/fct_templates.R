@@ -78,6 +78,19 @@
     ),
     title = "Kaplan-Meier Estimate",
     footnotes = character(0)
+  ),
+  occurrence = list(
+    id = "occurrence",
+    label = "Adverse Event Incidence",
+    kind = "table",
+    type = "occurrence",
+    description = "Subject-level AE incidence by SOC/PT hierarchy and treatment arm.",
+    slots = list(
+      .SLOT("treatment", "Treatment arms", "category"),
+      .SLOT("hierarchy", "Hierarchy (SOC > PT)", "category", 1L, 2L)
+    ),
+    title = "Adverse Events by System Organ Class and Preferred Term",
+    footnotes = "Safety Population."
   )
 )
 
@@ -157,6 +170,10 @@
     .OPT("x_label", "X axis label", "text", NULL),
     .OPT("y_label", "Y axis label", "text", NULL),
     .OPT("time_breaks", "At-risk timepoints", "numvec", NULL)
+  ),
+  occurrence = list(
+    .OPT("population", "Population dataset", "text", NULL),
+    .OPT("hier_sort", "Sort order", "choice", "freq", c("freq", "alpha"))
   )
 )
 

@@ -1,6 +1,9 @@
 test_that("templates() lists the v1 registry keyed by id", {
   tp <- templates()
-  expect_named(tp, c("demographics", "crosstab", "mean_line", "box", "km"))
+  expect_named(
+    tp,
+    c("demographics", "crosstab", "mean_line", "box", "km", "occurrence")
+  )
   for (t in tp) {
     expect_true(all(
       c(
@@ -38,6 +41,10 @@ test_that("template slot names match what the render legs extract", {
   expect_setequal(
     vapply(template("km")$slots, `[[`, "", "slot"),
     c("time", "censor", "group")
+  )
+  expect_setequal(
+    vapply(template("occurrence")$slots, `[[`, "", "slot"),
+    c("treatment", "hierarchy")
   )
 })
 
@@ -84,6 +91,10 @@ test_that("option_schema covers exactly the engine-consumed keys", {
       "time_breaks"
     )
   )
+  expect_setequal(
+    option_schema("occurrence")$key,
+    c("population", "hier_sort")
+  )
   expect_error(option_schema("waterfall"), class = "arpillar_error_input")
 })
 
@@ -105,4 +116,5 @@ test_that("every schema default matches the engine default", {
   expect_identical(d(box, "palette"), "Set2")
   expect_identical(d(option_schema("summary"), "decimals"), 1L)
   expect_identical(d(option_schema("crosstab"), "decimals"), 1L)
+  expect_identical(d(option_schema("occurrence"), "hier_sort"), "freq")
 })

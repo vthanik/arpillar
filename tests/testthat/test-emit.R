@@ -174,6 +174,110 @@ test_that("emit_code returns a parseable character(1) for every object type", {
   expect_match(fig, "render_figure_rtf(con, obj,", fixed = TRUE)
 })
 
+test_that("emit_code registers BOTH datasets for an occurrence object", {
+  # An occurrence object needs its event-level `dataset` AND its subject-level
+  # `options$population` registered in the emitted script -- the population
+  # dataset is NOT reachable via `object@dataset` alone (the two-dataset
+  # architecture; see fct_render_ard.R's .pop_dataset()). A script missing
+  # either registration would fail at build_ard() in a fresh session.
+  dir <- withr::local_tempdir()
+  con <- engine_open()
+  withr::defer(engine_close(con))
+  register_dataset(con, "ADSL", .emit_adsl(dir))
+
+  adae <- data.frame(
+    USUBJID = c("S01", "S03"),
+    TRT01P = c("A", "A"),
+    AEBODSYS = c("GI", "GI"),
+    AEDECOD = c("Nausea", "Nausea"),
+    stringsAsFactors = FALSE
+  )
+  adae_pq <- file.path(dir, "adae.parquet")
+  nanoparquet::write_parquet(adae, adae_pq)
+  register_dataset(con, "ADAE", adae_pq)
+
+  occ <- object(
+    id = "occ1",
+    type = "occurrence",
+    dataset = "ADAE",
+    options = list(population = "ADSL"),
+    roles = list(
+      role(slot = "treatment", items = list(data_item(name = "TRT01P"))),
+      role(
+        slot = "hierarchy",
+        items = list(
+          data_item(name = "AEBODSYS"),
+          data_item(name = "AEDECOD")
+        )
+      )
+    )
+  )
+  script <- emit_code(con, occ)
+  expect_error(parse(text = script), NA)
+  expect_match(script, 'register_dataset(con, "ADAE",', fixed = TRUE)
+  expect_match(script, 'register_dataset(con, "ADSL",', fixed = TRUE)
+  expect_match(script, "build_ard(con, obj)", fixed = TRUE)
+  expect_match(script, "render_rtf(ard, obj,", fixed = TRUE)
+})
+
+test_that("an emitted occurrence script regenerates the RTF byte-identically (fresh session)", {
+  skip_on_cran()
+  dir <- withr::local_tempdir()
+  con <- engine_open()
+  withr::defer(engine_close(con))
+  register_dataset(con, "ADSL", .emit_adsl(dir))
+
+  adae <- data.frame(
+    USUBJID = c("S01", "S03", "S05"),
+    TRT01P = c("A", "A", "B"),
+    AEBODSYS = c("GI", "GI", "Cardiac"),
+    AEDECOD = c("Nausea", "Vomiting", "AF"),
+    stringsAsFactors = FALSE
+  )
+  adae_pq <- file.path(dir, "adae.parquet")
+  nanoparquet::write_parquet(adae, adae_pq)
+  register_dataset(con, "ADAE", adae_pq)
+
+  occ <- object(
+    id = "occ1",
+    type = "occurrence",
+    dataset = "ADAE",
+    options = list(population = "ADSL"),
+    roles = list(
+      role(slot = "treatment", items = list(data_item(name = "TRT01P"))),
+      role(
+        slot = "hierarchy",
+        items = list(
+          data_item(name = "AEBODSYS"),
+          data_item(name = "AEDECOD")
+        )
+      )
+    )
+  )
+
+  ref <- file.path(dir, "reference.rtf")
+  render_rtf(build_ard(con, occ), occ, ref)
+
+  out <- file.path(dir, "emitted.rtf")
+  script <- emit_code(con, occ)
+  script <- sub(
+    '"occ1.rtf"',
+    paste0('"', gsub("\\\\", "/", out), '"'),
+    script,
+    fixed = TRUE
+  )
+  script_path <- file.path(dir, "emit_occ.R")
+  writeLines(script, script_path)
+
+  .run_fresh(script_path)
+
+  expect_true(file.exists(out))
+  expect_identical(
+    readBin(out, "raw", file.info(out)$size),
+    readBin(ref, "raw", file.info(ref)$size)
+  )
+})
+
 test_that("emit_code writes to a path and returns it invisibly", {
   dir <- withr::local_tempdir()
   con <- engine_open()
