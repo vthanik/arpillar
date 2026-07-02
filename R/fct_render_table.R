@@ -243,11 +243,13 @@ render_display <- function(ard, object) {
 #' indented PT children immediately beneath it.
 #'
 #' The SOC that a PT belongs to is NOT expressed as a column on the ARD's
-#' hierarchical rows (cards' `ard_stack_hierarchical` does not carry a parent-
-#' link column) -- it is derived from the source event data itself: the
-#' distinct (soc, pt) pairs observed in `d`'s underlying dataset. Since a PT is
-#' recorded under exactly one SOC in the source data, this mapping is
-#' unambiguous.
+#' hierarchical rows in a way `.fmt_count_cell()`/`.occ_ordered_levels()` can
+#' key on directly (they match by PT NAME + arm only) -- so each SOC's PT
+#' rows are sliced out of `pt_d` by `group2_level == soc` (the enclosing SOC
+#' `.occ_parent_map()` already reads) before formatting or ordering. This
+#' keeps a PT that legitimately recurs under two SOCs (rare in MedDRA, but not
+#' impossible) rendering as an independent child row -- with its own per-SOC
+#' n(%) -- under EACH parent, instead of colliding on the shared PT name.
 #' @noRd
 .occ_nested_block <- function(d, soc_var, pt_var, arms, sort_mode) {
   soc_d <- d[d$variable == soc_var, ]
@@ -263,17 +265,13 @@ render_display <- function(ard, object) {
     )
     header <- .row(soc, soc_cells, arms)
 
-    pts <- names(parent)[parent == soc]
-    pts <- .occ_ordered_levels(
-      pt_d[.occ_level_in(pt_d, pts), ],
-      arms,
-      sort_mode,
-      pts
-    )
+    pts <- parent$pt[parent$soc == soc]
+    soc_pt_d <- pt_d[.occ_level_in(pt_d, pts) & .occ_group2_is(pt_d, soc), ]
+    pts <- .occ_ordered_levels(soc_pt_d, arms, sort_mode, pts)
     pt_rows <- lapply(pts, function(pt) {
       cells <- vapply(
         arms,
-        function(a) .fmt_count_cell(pt_d, a, pt),
+        function(a) .fmt_count_cell(soc_pt_d, a, pt),
         character(1)
       )
       .row(paste0("  ", pt), cells, arms)
@@ -283,19 +281,32 @@ render_display <- function(ard, object) {
   do.call(rbind, c(blocks, list(stringsAsFactors = FALSE)))
 }
 
-#' The PT -> SOC parent lookup, derived from the ARD's own hierarchical rows.
+#' The child (SOC, PT) pairs, derived from the ARD's own hierarchical rows.
 #'
 #' Every hierarchical-context row for the leaf variable carries `group2`/
 #' `group2_level` -- the enclosing SOC -- alongside its own `variable_level`
-#' (the PT). Reduces to one PT -> SOC pair per distinct PT (a PT belongs to
-#' exactly one SOC).
+#' (the PT). Keyed by the (soc, pt) PAIR, not the PT name alone: a PT string
+#' that legitimately occurs under two different SOCs (rare in MedDRA, since a
+#' PT normally has one primary SOC, but not guaranteed) must produce TWO
+#' entries here, one per SOC -- deduping by PT name alone would silently drop
+#' the second SOC's child row.
 #' @noRd
 .occ_parent_map <- function(d, soc_var, pt_var) {
   pt_hier <- d[d$variable == pt_var & d$context == "hierarchical", ]
   pt <- .occ_unwrap(pt_hier$variable_level)
   soc <- .occ_unwrap(pt_hier$group2_level)
   keep <- !is.na(pt) & !is.na(soc)
-  stats::setNames(soc[keep], pt[keep])[!duplicated(pt[keep])]
+  pairs <- data.frame(soc = soc[keep], pt = pt[keep], stringsAsFactors = FALSE)
+  pairs[!duplicated(pairs), ]
+}
+
+#' Logical index of `vd` rows whose `group2_level` (the enclosing SOC) is `soc`.
+#' @noRd
+.occ_group2_is <- function(vd, soc) {
+  g2 <- .occ_unwrap(vd$group2_level)
+  ok <- g2 == soc
+  ok[is.na(ok)] <- FALSE
+  ok
 }
 
 #' Levels in ARD appearance order, re-ordered by `sort_mode`.

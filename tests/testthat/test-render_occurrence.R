@@ -43,7 +43,8 @@
 
 .occ_object <- function(
   hierarchy = c("AEBODSYS", "AEDECOD"),
-  options = list()
+  options = list(),
+  filters = list()
 ) {
   object(
     id = "occ1",
@@ -56,7 +57,8 @@
         slot = "hierarchy",
         items = lapply(hierarchy, function(v) data_item(name = v))
       )
-    )
+    ),
+    filters = filters
   )
 }
 
@@ -160,7 +162,7 @@ test_that("build_ard: reusing the event frame as its own denominator would be WR
   # Regression guard for the central correctness bug: the population pull MUST
   # come from a separate, subject-level dataset, never the event frame itself.
   # This test asserts the CORRECT N (4, from ADSL) is what the engine produces
-  # -- not the event-row-derived N (6, wrong) a naive same-frame denominator
+  # -- not the event-row-derived N (3, wrong) a naive same-frame denominator
   # would give.
   dir <- withr::local_tempdir()
   con <- .occ_catalog(dir)
@@ -172,7 +174,53 @@ test_that("build_ard: reusing the event frame as its own denominator would be WR
       d$variable == "AEBODSYS" & d$group1_level == "A" & d$stat_name == "N"
     ]
   ))
-  expect_equal(n_a, 4) # NOT 6 (the ADAE row count for arm A).
+  expect_equal(n_a, 4) # NOT 3 (arm A's event-row count in ADAE).
+})
+
+test_that("build_ard: an event-level filter shrinks the numerator but NOT the population N", {
+  # The population pull is UNFILTERED (`.build_ard_occurrence()` passes
+  # `list()`, never `object@filters`, to the ADSL pull) -- an `object@filters`
+  # predicate scoping the EVENT dataset must shrink event counts (n) without
+  # moving the population denominator (N) for any arm. This pins the
+  # correctness property the reviewer verified manually.
+  dir <- withr::local_tempdir()
+  con <- .occ_catalog(dir)
+  withr::defer(engine_close(con))
+
+  .stat <- function(d, var, level, arm, stat_name) {
+    hit <- d$variable == var &
+      d$variable_level == level &
+      d$group1_level == arm &
+      d$stat_name == stat_name
+    v <- unlist(d$stat[hit])
+    if (length(v) == 0L) NA_real_ else v
+  }
+
+  d0 <- as.data.frame(build_ard(con, .occ_object()))
+
+  # Drop S002's ADAE rows -- arm A's PT "Nausea" and SOC "GI" both count S001
+  # AND S002 unfiltered (n = 2 each); excluding S002 leaves only S001 (n = 1).
+  filt <- list(list(column = "USUBJID", op = "!=", value = "S002"))
+  d1 <- as.data.frame(build_ard(con, .occ_object(filters = filt)))
+
+  # (a) The numerator (n) shrinks for the affected PT and its parent SOC.
+  expect_equal(.stat(d0, "AEDECOD", "Nausea", "A", "n"), 2)
+  expect_equal(.stat(d1, "AEDECOD", "Nausea", "A", "n"), 1)
+  expect_equal(.stat(d0, "AEBODSYS", "GI", "A", "n"), 2)
+  expect_equal(.stat(d1, "AEBODSYS", "GI", "A", "n"), 1)
+
+  # (b) The per-arm population denominator (N) is UNCHANGED -- still 4, the
+  # full ADSL arm count, pulled with NO filters applied. Percentages are
+  # computed against the population, never the filtered event set.
+  for (arm in c("A", "B", "C")) {
+    n_unfiltered <- .stat(d0, "AEBODSYS", "GI", arm, "N")
+    n_filtered <- .stat(d1, "AEBODSYS", "GI", arm, "N")
+    if (!is.na(n_unfiltered)) {
+      expect_equal(n_filtered, n_unfiltered)
+    }
+  }
+  expect_equal(.stat(d1, "AEDECOD", "Nausea", "A", "N"), 4)
+  expect_equal(.stat(d1, "AEBODSYS", "GI", "A", "N"), 4)
 })
 
 test_that("build_ard: occurrence supports a 1-level (PT-only) hierarchy", {
@@ -258,6 +306,83 @@ test_that("render_display: 1-level (PT-only) hierarchy has no SOC header rows", 
   # Flat: every row is a PT row, all at the same (unindented) depth.
   expect_true(all(!startsWith(disp$label, "  ")))
   expect_setequal(disp$label, c("AF", "Nausea", "Vomiting"))
+})
+
+# A synthetic fixture where the PT "Pain" is recorded under TWO different
+# SOCs (GI and Cardiac) -- rare in real MedDRA (a PT normally has one primary
+# SOC) but must not silently drop a child row. Arm A only, 4 subjects: S001
+# (GI/Pain), S002 (GI/Nausea), S003 (Cardiac/Pain), S004 (Cardiac/AF).
+.write_occ_adsl_dualsoc <- function(dir) {
+  df <- data.frame(
+    USUBJID = sprintf("S%03d", 1:4),
+    TRT01P = rep("A", 4),
+    stringsAsFactors = FALSE
+  )
+  pq <- file.path(dir, "adsl_dualsoc.parquet")
+  nanoparquet::write_parquet(df, pq)
+  pq
+}
+
+.write_occ_adae_dualsoc <- function(dir) {
+  df <- data.frame(
+    USUBJID = c("S001", "S002", "S003", "S004"),
+    TRT01P = rep("A", 4),
+    AEBODSYS = c("GI", "GI", "Cardiac", "Cardiac"),
+    AEDECOD = c("Pain", "Nausea", "Pain", "AF"),
+    stringsAsFactors = FALSE
+  )
+  pq <- file.path(dir, "adae_dualsoc.parquet")
+  nanoparquet::write_parquet(df, pq)
+  pq
+}
+
+test_that("render_display: a PT shared across two SOCs renders as a child under EACH", {
+  dir <- withr::local_tempdir()
+  con <- engine_open()
+  withr::defer(engine_close(con))
+  register_dataset(con, "ADSL", .write_occ_adsl_dualsoc(dir))
+  register_dataset(con, "ADAE", .write_occ_adae_dualsoc(dir))
+
+  obj <- .occ_object()
+  disp <- render_display(build_ard(con, obj), obj)
+
+  labels <- trimws(disp$label)
+  gi_idx <- which(labels == "GI" & disp$label == "GI")
+  cardiac_idx <- which(labels == "Cardiac" & disp$label == "Cardiac")
+  expect_length(gi_idx, 1L)
+  expect_length(cardiac_idx, 1L)
+
+  # Both SOC aggregate n(%) are correct regardless of the parent-map fix: GI
+  # counts S001 (Pain) + S002 (Nausea) = 2/4; Cardiac counts S003 (Pain) +
+  # S004 (AF) = 2/4.
+  expect_equal(disp$A[[gi_idx]], "2 (50.0)")
+  expect_equal(disp$A[[cardiac_idx]], "2 (50.0)")
+
+  # Each SOC's own indented PT-child block, keyed by (SOC, PT) position.
+  soc_positions <- sort(c(gi_idx, cardiac_idx))
+  block_end <- function(pos) {
+    later <- soc_positions[soc_positions > pos]
+    if (length(later)) min(later) - 1L else nrow(disp)
+  }
+  gi_children <- disp[(gi_idx + 1L):block_end(gi_idx), ]
+  cardiac_children <- disp[(cardiac_idx + 1L):block_end(cardiac_idx), ]
+
+  # "Pain" renders as a child row under BOTH SOC blocks, not just the first.
+  gi_pain <- gi_children[grepl("Pain", gi_children$label), ]
+  cardiac_pain <- cardiac_children[grepl("Pain", cardiac_children$label), ]
+  expect_equal(nrow(gi_pain), 1L)
+  expect_equal(nrow(cardiac_pain), 1L)
+
+  # Each block's "Pain" child carries its OWN per-block n(%): GI/Pain = S001
+  # only = 1/4; Cardiac/Pain = S003 only = 1/4 (both n=1, not double-counted).
+  expect_equal(gi_pain$A[[1L]], "1 (25.0)")
+  expect_equal(cardiac_pain$A[[1L]], "1 (25.0)")
+
+  # The other, non-shared PTs still render exactly once, under their own SOC.
+  expect_true(any(grepl("Nausea", gi_children$label)))
+  expect_false(any(grepl("Nausea", cardiac_children$label)))
+  expect_true(any(grepl("AF", cardiac_children$label)))
+  expect_false(any(grepl("AF", gi_children$label)))
 })
 
 test_that("output_status ORACLE: ready predicts occurrence build_ard acceptance", {
