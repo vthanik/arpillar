@@ -7,3 +7,4 @@
 *.Rcheck
 CLAUDE.local.md
 .local/
+.superpowers/
