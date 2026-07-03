@@ -36,6 +36,13 @@
     dataset = "ADSL",
     title = "Demographics and Baseline Characteristics",
     footnotes = "Safety Population.",
+    # The golden pins the FULL paper chrome: the TLF number line, the
+    # population subtitle, and a verbatim (fixed -- determinism) source line.
+    options = list(
+      number = "14.1.1",
+      number_label = "Table",
+      source = "Source: ADSL - arpillar golden"
+    ),
     roles = list(
       role(slot = "treatment", items = list(data_item(name = "TRT01P"))),
       role(

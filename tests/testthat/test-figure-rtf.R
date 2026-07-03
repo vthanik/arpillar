@@ -203,3 +203,33 @@ test_that("render_figure_rtf feeds tabular the same plot render_ggplot builds", 
     ggplot2::ggplot_build(screen)$data
   )
 })
+
+test_that("the figure RTF shares the table title-block and source contract", {
+  # Pure helper contract -- no ggplot render needed. Figures get the same
+  # number line + title + population subtitle the table leg emits, and the
+  # verbatim options$source rides the footnotes; with neither footnotes nor
+  # source the figure keeps its no-footer NULL default.
+  obj <- object(
+    id = "f1",
+    type = "line",
+    dataset = "ADVS",
+    title = "Mean AVAL by Visit",
+    footnotes = "Safety Population.",
+    options = list(
+      number = "14.2.1",
+      number_label = "Figure",
+      source = "Source: ADVS - arframe 0.0.0.9000 - 2026-07-03"
+    )
+  )
+  expect_identical(
+    arpillar:::.rtf_titles(obj, placeholder = NULL),
+    c("Figure 14.2.1", "Mean AVAL by Visit", "Safety Population.")
+  )
+  expect_identical(
+    arpillar:::.fig_footnotes(obj),
+    c("Safety Population.", "Source: ADVS - arframe 0.0.0.9000 - 2026-07-03")
+  )
+
+  bare <- object(id = "f2", type = "line", dataset = "ADVS", title = "T")
+  expect_null(arpillar:::.fig_footnotes(bare))
+})

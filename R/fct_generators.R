@@ -91,7 +91,16 @@
 }
 
 .OPTION_SCHEMA <- list(
-  summary = list(.OPT("decimals", "Decimal places", "int", 1L)),
+  summary = list(
+    .OPT("decimals", "Decimal places", "int", 1L),
+    .OPT(
+      "stats",
+      "Statistics",
+      "levels",
+      c("n", "Mean (SD)", "Median", "Q1, Q3", "Min, Max"),
+      c("n", "Mean (SD)", "Median", "Q1, Q3", "Min, Max")
+    )
+  ),
   crosstab = list(.OPT("decimals", "Decimal places", "int", 1L)),
   line = list(
     .OPT("error_type", "Interval", "choice", "ci", c("ci", "se", "sd")),

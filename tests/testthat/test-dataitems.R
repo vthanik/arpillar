@@ -318,3 +318,79 @@ test_that("missing values are selectable across pickers and filters", {
   )
   expect_equal(eq_plus$matched, 4L)
 })
+
+# ---- sidecar labels ---------------------------------------------------------
+
+test_that("data_items fills label from an artoo parquet sidecar", {
+  dir <- withr::local_tempdir()
+  df <- data.frame(
+    USUBJID = c("S1", "S2"),
+    AGE = c(30, 40),
+    SEX = c("M", "F"),
+    stringsAsFactors = FALSE
+  )
+  # artoo derives the Dataset-JSON sidecar from plain label attributes; a
+  # column WITHOUT one (USUBJID here) must stay NA, not error.
+  attr(df$AGE, "label") <- "Age (years)"
+  attr(df$SEX, "label") <- "Sex"
+  pq <- file.path(dir, "adsl_meta.parquet")
+  artoo::write_parquet(df, pq)
+
+  con <- engine_open()
+  withr::defer(engine_close(con))
+  register_dataset(con, "ADSL", pq)
+
+  items <- data_items(con, "ADSL")
+  expect_identical(items$label[items$name == "AGE"], "Age (years)")
+  expect_identical(items$label[items$name == "SEX"], "Sex")
+  expect_true(is.na(items$label[items$name == "USUBJID"]))
+})
+
+test_that("data_items label stays NA for a plain (foreign) parquet", {
+  dir <- withr::local_tempdir()
+  df <- data.frame(AGE = c(30, 40), SEX = c("M", "F"))
+  pq <- file.path(dir, "plain.parquet")
+  nanoparquet::write_parquet(df, pq)
+
+  con <- engine_open()
+  withr::defer(engine_close(con))
+  register_dataset(con, "ADSL", pq)
+
+  items <- data_items(con, "ADSL")
+  expect_true(all(is.na(items$label)))
+})
+
+# ---- column_range -----------------------------------------------------------
+
+test_that("column_range returns min/median/max pushed down, ignoring NA", {
+  dir <- withr::local_tempdir()
+  df <- data.frame(
+    AGE = c(70, 82, 68, 75, NA),
+    SEX = c("M", "F", "M", "F", "M")
+  )
+  pq <- file.path(dir, "adsl.parquet")
+  nanoparquet::write_parquet(df, pq)
+
+  con <- engine_open()
+  withr::defer(engine_close(con))
+  register_dataset(con, "ADSL", pq)
+
+  r <- column_range(con, "ADSL", "AGE")
+  expect_identical(r, list(min = 68, median = 72.5, max = 82))
+})
+
+test_that("column_range is forgiving: non-numeric, absent, all-missing", {
+  dir <- withr::local_tempdir()
+  df <- data.frame(AGE = c(NA_real_, NA_real_), SEX = c("M", "F"))
+  pq <- file.path(dir, "adsl.parquet")
+  nanoparquet::write_parquet(df, pq)
+
+  con <- engine_open()
+  withr::defer(engine_close(con))
+  register_dataset(con, "ADSL", pq)
+
+  none <- list(min = NA_real_, median = NA_real_, max = NA_real_)
+  expect_identical(column_range(con, "ADSL", "SEX"), none)
+  expect_identical(column_range(con, "ADSL", "NOPE"), none)
+  expect_identical(column_range(con, "ADSL", "AGE"), none)
+})

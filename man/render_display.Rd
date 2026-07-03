@@ -37,6 +37,10 @@ appear in the ARD.
 variable-name header row followed by \code{Mean (SD)}, \code{Median}, \verb{Q1, Q3},
 \verb{Min, Max}. A category emits a variable-name header row followed by one row
 per level (in the level's ARD appearance order), each cell \code{"n (pct)"}.
+\code{options$stats} (a character vector of measure row labels, e.g.
+\code{c("n", "Median")}) selects and ORDERS the measure statistic rows; unset
+or unrecognized means the full default block -- a display option never
+aborts a render.
 
 \strong{Precision.} \code{options$decimals} (a single integer, default 1) sets the base
 precision \code{d}: mean at \code{d}, sd at \code{d + 1}, median / quartiles / min / max at

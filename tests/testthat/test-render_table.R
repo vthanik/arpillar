@@ -229,3 +229,374 @@ test_that("render_spec returns the same spec render_rtf emits (byte gate)", {
     readBin(b, "raw", file.info(b)$size)
   )
 })
+
+# ---- RTF chrome parity: title block, footnotes, source ---------------------
+#
+# The paper leg must mirror the screen's title block (number line, title,
+# population subtitle) and footer (footnotes + verbatim source line). The
+# engine renders `options$source` verbatim and never stamps a date -- byte
+# determinism is the golden-gate property these helpers must preserve.
+
+test_that(".rtf_titles mirrors the screen title block: number, title, subtitle", {
+  obj <- object(
+    id = "t1",
+    type = "summary",
+    dataset = "ADSL",
+    title = "Demographics and Baseline Characteristics",
+    footnotes = "Safety Population.",
+    options = list(number = "14.1.1", number_label = "Table")
+  )
+  expect_identical(
+    arpillar:::.rtf_titles(obj),
+    c(
+      "Table 14.1.1",
+      "Demographics and Baseline Characteristics",
+      "Safety Population."
+    )
+  )
+})
+
+test_that(".rtf_titles omits the number line when options$number is absent", {
+  obj <- object(id = "t1", type = "summary", dataset = "ADSL", title = "T")
+  expect_identical(arpillar:::.rtf_titles(obj), "T")
+
+  # A blank title falls back to the table placeholder; the figure leg
+  # (placeholder = NULL) drops it instead of inventing one.
+  blank <- object(id = "t2", type = "summary", dataset = "ADSL")
+  expect_identical(arpillar:::.rtf_titles(blank), "Summary Table")
+  expect_null(arpillar:::.rtf_titles(blank, placeholder = NULL))
+})
+
+test_that(".rtf_footnotes appends the verbatim options$source line", {
+  obj <- object(
+    id = "t1",
+    type = "summary",
+    dataset = "ADSL",
+    title = "T",
+    footnotes = c("Safety Population.", "Second line."),
+    options = list(source = "Source: ADSL - arframe 0.0.0.9000 - 2026-07-03")
+  )
+  expect_identical(
+    arpillar:::.rtf_footnotes(obj),
+    c(
+      "Safety Population.",
+      "Second line.",
+      "Source: ADSL - arframe 0.0.0.9000 - 2026-07-03"
+    )
+  )
+
+  # No source option -> the pre-existing contract, unchanged (the default
+  # line keeps the footnoted-RTF determinism guarantee).
+  bare <- object(id = "t2", type = "summary", dataset = "ADSL", title = "T")
+  expect_identical(arpillar:::.rtf_footnotes(bare), "Population: all subjects.")
+})
+
+# ---- RTF column widths: pinned autofit + slack ------------------------------
+#
+# tabular's autofit is EXACT-fit (AFM metrics over the decimal-padded cells,
+# NBSP padding = no legal break point), so a viewer with slightly wider
+# metrics emergency-breaks mid-cell. render_spec() therefore pins every
+# column to the resolved width + slack. These tests parse the emitted RTF's
+# \trowd...\cellx geometry and assert every body cell fits with room over.
+
+# All \cellx boundary vectors (twips), one per \trowd row, plus whether the
+# row is a repeating header (\trhdr -- titles + column headers).
+.rtf_rows <- function(path) {
+  txt <- paste(readLines(path, warn = FALSE), collapse = "\n")
+  chunks <- strsplit(txt, "\\trowd", fixed = TRUE)[[1]][-1]
+  lapply(chunks, function(chunk) {
+    m <- regmatches(chunk, gregexpr("\\\\cellx(-?[0-9]+)", chunk))[[1]]
+    list(
+      cellx = as.integer(sub("\\cellx", "", m, fixed = TRUE)),
+      header = grepl("\\trhdr", chunk, fixed = TRUE),
+      chunk = chunk
+    )
+  })
+}
+
+# Visible text of each \cell in a row chunk: NBSP/hex escapes count one char,
+# control words and group braces are stripped.
+.rtf_cell_text <- function(chunk) {
+  # split on \cell but NOT \cellx (the width definitions in the prelude)
+  cells <- strsplit(chunk, "\\\\cell(?!x)", perl = TRUE)[[1]]
+  if (length(cells) < 2L) {
+    return(character(0))
+  }
+  cells <- cells[-length(cells)]
+  vapply(
+    cells,
+    function(x) {
+      x <- gsub("\\u160?", " ", x, fixed = TRUE)
+      x <- gsub("\\~", " ", x, fixed = TRUE) # NBSP control symbol (indent)
+      x <- gsub("\\\\'[0-9a-fA-F]{2}", "#", x)
+      x <- gsub("\\\\[a-zA-Z]+-?[0-9]*[ ]?", "", x)
+      x <- gsub("[{}\n\r]", "", x)
+      x
+    },
+    character(1),
+    USE.NAMES = FALSE
+  )
+}
+
+# A CDISC-shaped fixture: three verbose arms and a RACE category whose level
+# labels are the widest strings a demographics stub carries.
+.write_race_adsl <- function(dir) {
+  arms <- c("Placebo", "Xanomeline High Dose", "Xanomeline Low Dose")
+  races <- c(
+    "AMERICAN INDIAN OR ALASKA NATIVE",
+    "BLACK OR AFRICAN AMERICAN",
+    "WHITE"
+  )
+  df <- data.frame(
+    USUBJID = sprintf("S%02d", 1:12),
+    TRT01P = rep(arms, 4),
+    AGE = c(30, 40, 50, 60, 55, 33, 44, 51, 62, 48, 39, 57),
+    RACE = rep(races, 4),
+    stringsAsFactors = FALSE
+  )
+  pq <- file.path(dir, "adsl_race.parquet")
+  nanoparquet::write_parquet(df, pq)
+  pq
+}
+
+.race_object <- function() {
+  object(
+    id = "t1",
+    type = "summary",
+    dataset = "ADSL",
+    title = "Demographics and Baseline Characteristics",
+    footnotes = "Safety Population.",
+    options = list(number = "14.1.1", number_label = "Table"),
+    roles = list(
+      role(slot = "treatment", items = list(data_item(name = "TRT01P"))),
+      role(
+        slot = "summarize",
+        items = list(
+          data_item(name = "AGE", label = "Age (years)", role_type = "measure"),
+          data_item(name = "RACE", label = "Race", role_type = "category")
+        )
+      )
+    )
+  )
+}
+
+test_that("every body cell fits its pinned column with slack (no exact-fit cellx)", {
+  dir <- withr::local_tempdir()
+  pq <- .write_race_adsl(dir)
+  con <- engine_open()
+  withr::defer(engine_close(con))
+  register_dataset(con, "ADSL", pq)
+
+  obj <- .race_object()
+  out <- file.path(dir, "race.rtf")
+  render_rtf(build_ard(con, obj), obj, out)
+
+  rows <- .rtf_rows(out)
+  ncol_full <- max(vapply(rows, function(r) length(r$cellx), integer(1)))
+  body <- Filter(function(r) !r$header && length(r$cellx) == ncol_full, rows)
+  expect_gt(length(body), 5L)
+
+  gaph <- 216L # \trgaph108: 108 twips of cell padding per side
+  char <- 120L # 10pt mono: one character = 6pt = 120 twips
+  for (r in body) {
+    widths <- diff(c(0L, r$cellx))
+    texts <- .rtf_cell_text(r$chunk)
+    expect_length(texts, length(widths))
+    for (i in seq_along(widths)) {
+      # Content + padding must fit with real room over -- 36 twips proves the
+      # column is not the exact-fit width that wraps under metric drift.
+      expect_gte(widths[[i]] - gaph, char * nchar(texts[[i]]) + 36L)
+    }
+  }
+
+  # The pinned table never overflows the printable area (letter landscape,
+  # 1in margins = 9.0in).
+  expect_lte(max(unlist(lapply(rows, `[[`, "cellx"))), 12960L)
+})
+
+test_that("pinned widths are the autofit widths plus the documented slack", {
+  dir <- withr::local_tempdir()
+  pq <- .write_race_adsl(dir)
+  con <- engine_open()
+  withr::defer(engine_close(con))
+  register_dataset(con, "ADSL", pq)
+
+  obj <- .race_object()
+  ard <- build_ard(con, obj)
+  disp <- render_display(ard, obj)
+  arms <- setdiff(names(disp), "label")
+
+  # The spec exactly as render_spec builds it, minus the width pinning.
+  unpinned <- tabular::tabular(
+    disp,
+    titles = arpillar:::.rtf_titles(obj),
+    footnotes = arpillar:::.rtf_footnotes(obj)
+  )
+  unpinned <- arpillar:::.apply_cols(unpinned, arms)
+  unpinned <- tabular::headers(unpinned, "Treatment Group" = arms)
+
+  w0 <- vapply(
+    tabular::as_grid(unpinned)@metadata$cols,
+    function(cs) cs@width,
+    numeric(1)
+  )
+  w1 <- vapply(
+    tabular::as_grid(render_spec(ard, obj))@metadata$cols,
+    function(cs) cs@width,
+    numeric(1)
+  )
+  expect_equal(w1, w0 + arpillar:::.RTF_WIDTH_SLACK_IN, tolerance = 1e-8)
+})
+
+test_that("a page-overflowing table defers to tabular's shrink, gaining no slack", {
+  dir <- withr::local_tempdir()
+  arms <- sprintf("Investigational Treatment Arm %02d", 1:8)
+  df <- data.frame(
+    USUBJID = sprintf("S%03d", 1:96),
+    TRT01P = rep(arms, 12),
+    AGE = rep(c(30, 40, 50, 60, 55, 33, 44, 51, 62, 48, 39, 57), 8),
+    stringsAsFactors = FALSE
+  )
+  pq <- file.path(dir, "adsl_wide.parquet")
+  nanoparquet::write_parquet(df, pq)
+  con <- engine_open()
+  withr::defer(engine_close(con))
+  register_dataset(con, "ADSL", pq)
+
+  obj <- object(
+    id = "t1",
+    type = "summary",
+    dataset = "ADSL",
+    title = "Overflow",
+    roles = list(
+      role(slot = "treatment", items = list(data_item(name = "TRT01P"))),
+      role(
+        slot = "summarize",
+        items = list(
+          data_item(name = "AGE", role_type = "measure")
+        )
+      )
+    )
+  )
+  # tabular's content mode leaves natural widths and warns -- it never
+  # shrinks below content. Pinning must not fight that: with no spare
+  # printable room the slack is zero, so the pinned geometry is EXACTLY the
+  # natural geometry (overflow included), not natural + slack.
+  ard <- build_ard(con, obj)
+  disp <- render_display(ard, obj)
+  arms <- setdiff(names(disp), "label")
+  unpinned <- tabular::tabular(
+    disp,
+    titles = arpillar:::.rtf_titles(obj),
+    footnotes = arpillar:::.rtf_footnotes(obj)
+  )
+  unpinned <- arpillar:::.apply_cols(unpinned, arms)
+  unpinned <- tabular::headers(unpinned, "Treatment Group" = arms)
+  w0 <- suppressWarnings(vapply(
+    tabular::as_grid(unpinned)@metadata$cols,
+    function(cs) cs@width,
+    numeric(1)
+  ))
+  expect_gt(sum(w0), arpillar:::.RTF_PRINTABLE_IN) # the fixture DOES overflow
+
+  # Both of tabular's own signals surface through render_rtf -- the
+  # grid-resolution warning and the backend's off-page warning -- and the
+  # pinning pass adds no third warning of its own.
+  out <- file.path(dir, "wide.rtf")
+  w <- testthat::capture_warnings(render_rtf(ard, obj, out))
+  expect_length(w, 2L)
+  expect_match(w, "exceed the available content width", all = FALSE)
+  expect_match(w, "wider than the printable area", all = FALSE)
+  w1 <- suppressWarnings(vapply(
+    tabular::as_grid(suppressWarnings(render_spec(ard, obj)))@metadata$cols,
+    function(cs) cs@width,
+    numeric(1)
+  ))
+  expect_equal(w1, w0, tolerance = 1e-8)
+})
+
+test_that("the tabular grid keeps exposing resolved numeric widths (upgrade tripwire)", {
+  dir <- withr::local_tempdir()
+  pq <- .write_adsl(dir)
+  con <- engine_open()
+  withr::defer(engine_close(con))
+  register_dataset(con, "ADSL", pq)
+
+  obj <- .demo_object()
+  spec <- render_spec(build_ard(con, obj), obj)
+  cols <- tabular::as_grid(spec)@metadata$cols
+
+  # .pin_col_widths() reads `cols[[nm]]@width` as resolved inches; if a
+  # tabular upgrade moves this surface, fail HERE, not as a wrap in Word.
+  expect_gte(length(cols), 3L)
+  expect_true(all(vapply(
+    cols,
+    function(cs) is.numeric(cs@width) && !is.na(cs@width) && cs@width > 0,
+    logical(1)
+  )))
+})
+
+# ---- options$stats: measure statistic selection -----------------------------
+
+test_that("options$stats filters and orders the measure statistic rows", {
+  dir <- withr::local_tempdir()
+  pq <- .write_adsl(dir)
+  con <- engine_open()
+  withr::defer(engine_close(con))
+  register_dataset(con, "ADSL", pq)
+
+  obj <- .demo_object()
+  obj <- S7::set_props(obj, options = list(stats = c("Median", "n")))
+  disp <- render_display(build_ard(con, obj), obj)
+
+  age_rows <- trimws(disp$label[seq(
+    which(disp$label == "Age (years)") + 1L,
+    which(disp$label == "Sex, n (%)") - 1L
+  )])
+  # Exactly the selected rows, in the OPTION's order (Median before n).
+  expect_identical(age_rows, c("Median", "n"))
+})
+
+test_that("an unknown stats label is ignored, never an error", {
+  dir <- withr::local_tempdir()
+  pq <- .write_adsl(dir)
+  con <- engine_open()
+  withr::defer(engine_close(con))
+  register_dataset(con, "ADSL", pq)
+
+  obj <- .demo_object()
+  obj <- S7::set_props(obj, options = list(stats = c("Median", "Mode")))
+  disp <- render_display(build_ard(con, obj), obj)
+  age_rows <- trimws(disp$label[seq(
+    which(disp$label == "Age (years)") + 1L,
+    which(disp$label == "Sex, n (%)") - 1L
+  )])
+  expect_identical(age_rows, "Median")
+
+  # All-unknown (or empty) falls back to the full default block.
+  none <- S7::set_props(obj, options = list(stats = "Mode"))
+  disp2 <- render_display(build_ard(con, none), none)
+  expect_true(all(
+    c("n", "Mean (SD)", "Median", "Q1, Q3", "Min, Max") %in%
+      trimws(disp2$label)
+  ))
+})
+
+test_that("absent stats renders the full default block (golden-stable)", {
+  dir <- withr::local_tempdir()
+  pq <- .write_adsl(dir)
+  con <- engine_open()
+  withr::defer(engine_close(con))
+  register_dataset(con, "ADSL", pq)
+
+  obj <- .demo_object()
+  ard <- build_ard(con, obj)
+  base <- render_display(ard, obj)
+  full <- S7::set_props(
+    obj,
+    options = list(stats = c("n", "Mean (SD)", "Median", "Q1, Q3", "Min, Max"))
+  )
+  # The explicit full default and the absent option render IDENTICALLY --
+  # the default-elision arframe applies can never change the bytes.
+  expect_identical(render_display(build_ard(con, full), full), base)
+})

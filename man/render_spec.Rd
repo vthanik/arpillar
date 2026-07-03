@@ -33,6 +33,20 @@ from the same spec object.
 the arm level literal; there are no spanners in the wide frame, so the
 \code{"Treatment Group"} header band is constructed here from those column names.
 
+\strong{Title block mirrors the screen.} The spec's titles are the same
+three-line block a screen preview paints: the TLF number line
+(\code{"<number_label> <number>"} from \code{options}, when a number is set), the
+title, and the population subtitle (the first footnote). Footnotes carry
+every \verb{@footnotes} line plus the verbatim \code{options$source} line when the
+object has one -- the engine never stamps a date itself, so the emit stays
+byte-deterministic.
+
+\strong{Column widths are pinned.} Every visible column gets an explicit width:
+'tabular's own resolved autofit width plus a small slack, so a paper
+viewer whose font metrics run slightly wide (Word substituting for the
+embedded mono face) still fits every cell on one line instead of breaking
+mid-cell.
+
 \strong{No emit.} This function stops at the spec; it never touches a file path
 or a backend format. \code{\link[=render_rtf]{render_rtf()}} is the emit leg: guard the path, call
 this function, then \code{tabular::emit(spec, path, format = "rtf")}.

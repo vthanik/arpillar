@@ -17,7 +17,10 @@ data_items(con, name, library = "WORK")
 \value{
 \emph{\verb{<data.frame>}.} One row per column: \code{name}, \code{type}
 (\code{"measure"}/\code{"category"}/\code{"date"}), \code{sql_type} (the raw DuckDB type), and
-\code{label} (\code{NA} -- reserved for a metadata pass, kept in the contract now).
+\code{label} -- the column's display label from the 'artoo' Dataset-JSON
+sidecar riding the parquet file's key-value metadata, or \code{NA} for a
+foreign parquet with no sidecar (xpt/json mounts are converted through
+'artoo', so they always carry one).
 }
 \description{
 Reads a registered dataset's column types from DuckDB's \code{DESCRIBE} -- no data

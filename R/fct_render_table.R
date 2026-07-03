@@ -77,6 +77,10 @@
 #' variable-name header row followed by `Mean (SD)`, `Median`, `Q1, Q3`,
 #' `Min, Max`. A category emits a variable-name header row followed by one row
 #' per level (in the level's ARD appearance order), each cell `"n (pct)"`.
+#' `options$stats` (a character vector of measure row labels, e.g.
+#' `c("n", "Median")`) selects and ORDERS the measure statistic rows; unset
+#' or unrecognized means the full default block -- a display option never
+#' aborts a render.
 #'
 #' **Precision.** `options$decimals` (a single integer, default 1) sets the base
 #' precision `d`: mean at `d`, sd at `d + 1`, median / quartiles / min / max at
@@ -139,10 +143,11 @@ render_display <- function(ard, object) {
   arms <- .arm_levels(d, arm_var)
   items <- .summarize_items(object)
   decimals <- .decimals_opt(object)
+  stats <- .stats_opt(object)
 
   # Build the row blocks in summarize order, then rbind into one frame.
   blocks <- lapply(items, function(it) {
-    .display_block(d, it, arms, decimals)
+    .display_block(d, it, arms, decimals, stats)
   })
   out <- do.call(rbind, c(blocks, list(stringsAsFactors = FALSE)))
   rownames(out) <- NULL
@@ -153,18 +158,19 @@ render_display <- function(ard, object) {
 
 #' One item's rows: a header row plus its statistic / level rows.
 #' @noRd
-.display_block <- function(d, it, arms, decimals) {
+.display_block <- function(d, it, arms, decimals, stats = .MEASURE_ROWS) {
   if (it@role_type == "measure") {
-    return(.measure_block(d, it, arms, decimals))
+    return(.measure_block(d, it, arms, decimals, stats))
   }
   .category_block(d, it, arms)
 }
 
-#' A measure block: "Age (years)" header + Mean (SD) / Median / Q1,Q3 / Min,Max.
+#' A measure block: "Age (years)" header + the `options$stats`-selected
+#' statistic rows (default Mean (SD) / Median / Q1,Q3 / Min,Max).
 #' @noRd
-.measure_block <- function(d, it, arms, decimals) {
+.measure_block <- function(d, it, arms, decimals, stats = .MEASURE_ROWS) {
   vd <- d[d$variable == it@name, ]
-  rows <- lapply(.MEASURE_ROWS, function(spec) {
+  rows <- lapply(stats, function(spec) {
     cells <- vapply(
       arms,
       function(a) {
@@ -567,6 +573,26 @@ render_display <- function(ard, object) {
   as.integer(d)
 }
 
+#' The measure statistic rows `options$stats` selects, in the option's own
+#' order. Unknown labels are dropped silently; NULL / empty / all-unknown
+#' falls back to the full default block (the forgiving shape
+#' `.hier_sort_opt` set the precedent for -- a display option never aborts a
+#' render).
+#' @noRd
+.stats_opt <- function(object) {
+  sel <- object@options$stats
+  if (is.null(sel)) {
+    return(.MEASURE_ROWS)
+  }
+  labels <- vapply(.MEASURE_ROWS, `[[`, "", "label")
+  idx <- match(as.character(sel), labels)
+  idx <- idx[!is.na(idx)]
+  if (length(idx) == 0L) {
+    return(.MEASURE_ROWS)
+  }
+  .MEASURE_ROWS[idx]
+}
+
 # ---- render_spec -----------------------------------------------------------
 
 #' Build the 'tabular' spec for an ARD (the screen == paper seam)
@@ -584,6 +610,20 @@ render_display <- function(ard, object) {
 #' **Banner built by hand.** `render_display()` produces arm columns named by
 #' the arm level literal; there are no spanners in the wide frame, so the
 #' `"Treatment Group"` header band is constructed here from those column names.
+#'
+#' **Title block mirrors the screen.** The spec's titles are the same
+#' three-line block a screen preview paints: the TLF number line
+#' (`"<number_label> <number>"` from `options`, when a number is set), the
+#' title, and the population subtitle (the first footnote). Footnotes carry
+#' every `@footnotes` line plus the verbatim `options$source` line when the
+#' object has one -- the engine never stamps a date itself, so the emit stays
+#' byte-deterministic.
+#'
+#' **Column widths are pinned.** Every visible column gets an explicit width:
+#' 'tabular's own resolved autofit width plus a small slack, so a paper
+#' viewer whose font metrics run slightly wide (Word substituting for the
+#' embedded mono face) still fits every cell on one line instead of breaking
+#' mid-cell.
 #'
 #' **No emit.** This function stops at the spec; it never touches a file path
 #' or a backend format. [render_rtf()] is the emit leg: guard the path, call
@@ -649,7 +689,8 @@ render_spec <- function(ard, object) {
     footnotes = .rtf_footnotes(object)
   )
   spec <- .apply_cols(spec, arms)
-  tabular::headers(spec, "Treatment Group" = arms)
+  spec <- tabular::headers(spec, "Treatment Group" = arms)
+  .pin_col_widths(spec)
 }
 
 # ---- render_rtf -----------------------------------------------------------
@@ -732,21 +773,103 @@ render_rtf <- function(ard, object, path) {
   do.call(tabular::cols, col_args)
 }
 
-#' Title lines for the RTF: the object's title, or a placeholder if blank.
+# RTF geometry for the default 'tabular' preset (letter landscape, 1in
+# margins, 10pt mono): the printable width pinned columns must share, and
+# the slack added over tabular's exact-fit autofit width. Autofit measures
+# the decimal-padded cell -- and decimal padding is NBSP, never a legal
+# break point -- so a viewer whose font metrics run a hair wider (Word
+# substituting Courier New for the embedded mono face) has no choice but to
+# emergency-break mid-cell. The slack absorbs that metric drift.
+.RTF_PRINTABLE_IN <- 9.0
+.RTF_WIDTH_SLACK_IN <- 0.05
+
+#' Pin every visible column to an explicit width: 'tabular's own resolved
+#' autofit width plus `.RTF_WIDTH_SLACK_IN`. Fresh `col_spec()`s are built
+#' (label + align + width) rather than re-using the grid's resolved specs --
+#' those carry resolved-only defaults `cols()` warns about on re-entry.
+#' The slack shrinks to whatever the printable area has spare, down to
+#' nothing: a table 'tabular' already had to shrink to the page wraps
+#' either way, and tabular's own overflow warning has fired -- pinning must
+#' not push it further past the page edge.
 #' @noRd
-.rtf_titles <- function(object) {
-  if (nzchar(object@title)) object@title else "Summary Table"
+.pin_col_widths <- function(spec) {
+  grid <- tabular::as_grid(spec)
+  cols <- grid@metadata$cols
+  widths <- vapply(cols, function(cs) cs@width, numeric(1))
+  if (length(widths) == 0L || anyNA(widths) || any(widths <= 0)) {
+    cli::cli_abort(
+      c(
+        "Internal: 'tabular' no longer resolves column widths to inches.",
+        "i" = "The grid metadata contract moved; update .pin_col_widths()."
+      ),
+      class = "arpillar_error_internal"
+    )
+  }
+  spare <- .RTF_PRINTABLE_IN - sum(widths)
+  widths <- widths + min(.RTF_WIDTH_SLACK_IN, max(0, spare / length(widths)))
+  specs <- Map(
+    function(cs, w) {
+      # An unset align resolves to NA on the grid's col_spec; col_spec()
+      # itself accepts NULL (engine default), never NA.
+      align <- cs@align
+      if (length(align) != 1L || is.na(align)) {
+        align <- NULL
+      }
+      tabular::col_spec(label = cs@label, align = align, width = w)
+    },
+    cols,
+    widths
+  )
+  do.call(tabular::cols, c(list(spec), specs))
 }
 
-#' Footnote lines: the object's footnotes, or a single default line.
-#'
-#' A footnote MUST be present so the footnoted RTF stays byte-deterministic.
+#' Title lines for the paper leg -- the same block the screen paints: the
+#' editable TLF number line (`"<number_label> <number>"` from `options`,
+#' when a number is set), the title (or `placeholder` when blank), and the
+#' population subtitle (the first footnote). `placeholder = NULL` drops a
+#' blank title instead -- the figure leg's contract.
+#' @noRd
+.rtf_titles <- function(object, placeholder = "Summary Table") {
+  number <- as.character(object@options$number %||% "")[[1L]]
+  number_label <- as.character(object@options$number_label %||% "Table")[[1L]]
+  lines <- character(0)
+  if (!is.na(number) && nzchar(number)) {
+    lines <- c(lines, paste(number_label, number))
+  }
+  if (nzchar(object@title)) {
+    lines <- c(lines, object@title)
+  } else if (!is.null(placeholder)) {
+    lines <- c(lines, placeholder)
+  }
+  if (length(object@footnotes) > 0L && nzchar(object@footnotes[[1L]])) {
+    lines <- c(lines, object@footnotes[[1L]])
+  }
+  if (length(lines) == 0L) {
+    return(NULL)
+  }
+  lines
+}
+
+#' Footnote lines: the object's footnotes (or a single default line -- a
+#' footnote MUST be present so the footnoted RTF stays byte-deterministic),
+#' plus the verbatim `options$source` line when the object carries one. The
+#' engine never stamps a date itself; a caller that wants a dated source
+#' line bakes it into `options$source` before rendering.
 #' @noRd
 .rtf_footnotes <- function(object) {
-  if (length(object@footnotes) > 0L) {
-    return(object@footnotes)
+  fns <- if (length(object@footnotes) > 0L) {
+    object@footnotes
+  } else {
+    "Population: all subjects."
   }
-  "Population: all subjects."
+  c(fns, .rtf_source(object))
+}
+
+#' The verbatim source line from `options$source`, or none.
+#' @noRd
+.rtf_source <- function(object) {
+  src <- as.character(object@options$source %||% "")[[1L]]
+  if (!is.na(src) && nzchar(src)) src else character(0)
 }
 
 # ---- guards ---------------------------------------------------------------

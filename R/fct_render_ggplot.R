@@ -493,20 +493,25 @@ render_figure_rtf <- function(con, object, path) {
   plot <- render_ggplot(con, object)
   fig <- tabular::figure(
     plot,
-    titles = if (nzchar(object@title)) object@title else NULL,
+    titles = .rtf_titles(object, placeholder = NULL),
     footnotes = .fig_footnotes(object)
   )
   tabular::emit(fig, path, format = "rtf")
   invisible(path)
 }
 
-#' Footnote lines for a figure, or NULL when the object carries none.
+#' Footnote lines for a figure -- the object's footnotes plus the verbatim
+#' `options$source` line when present -- or NULL when there is neither (the
+#' figure leg keeps its no-footer default; only tables force one for the
+#' byte-determinism contract).
 #' @noRd
 .fig_footnotes <- function(object) {
-  if (length(object@footnotes) > 0L) {
-    return(object@footnotes)
+  fns <- object@footnotes
+  out <- c(as.character(fns), .rtf_source(object))
+  if (length(out) == 0L) {
+    return(NULL)
   }
-  NULL
+  out
 }
 
 # ---- role extraction ------------------------------------------------------

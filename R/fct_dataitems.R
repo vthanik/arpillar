@@ -26,7 +26,10 @@
 #'
 #' @return *`<data.frame>`.* One row per column: `name`, `type`
 #'   (`"measure"`/`"category"`/`"date"`), `sql_type` (the raw DuckDB type), and
-#'   `label` (`NA` -- reserved for a metadata pass, kept in the contract now).
+#'   `label` -- the column's display label from the 'artoo' Dataset-JSON
+#'   sidecar riding the parquet file's key-value metadata, or `NA` for a
+#'   foreign parquet with no sidecar (xpt/json mounts are converted through
+#'   'artoo', so they always carry one).
 #'
 #' @examples
 #' # ---- Example 1: classify a small clinical frame ----
@@ -52,17 +55,56 @@
 #' @export
 data_items <- function(con, name, library = "WORK") {
   .check_catalog(con)
-  view <- .require_entry(con, name, library)$view_name
-  qview <- DBI::dbQuoteIdentifier(con@con, view)
+  entry <- .require_entry(con, name, library)
+  qview <- DBI::dbQuoteIdentifier(con@con, entry$view_name)
   desc <- DBI::dbGetQuery(con@con, paste0("DESCRIBE SELECT * FROM ", qview))
   sql_type <- desc$column_type
   type <- vapply(sql_type, .classify_type, character(1))
+  labels <- .sidecar_labels(entry$parquet_path)
   data.frame(
     name = desc$column_name,
     type = type,
     sql_type = sql_type,
-    label = NA_character_,
+    label = unname(labels[desc$column_name]),
     stringsAsFactors = FALSE
+  )
+}
+
+#' Column labels from the 'artoo' Dataset-JSON sidecar embedded in a parquet
+#' file's key-value metadata (key `"metadata_json"`, labels at
+#' `columns[].label`), as a named character vector. Empty when the file is
+#' foreign (no sidecar), unreadable, or malformed -- a label pass reads only
+#' the file footer and can never fail a catalog operation.
+#' @noRd
+.sidecar_labels <- function(path) {
+  none <- stats::setNames(character(0), character(0))
+  tryCatch(
+    {
+      md <- nanoparquet::read_parquet_metadata(path)
+      kv <- md$file_meta_data$key_value_metadata
+      tbl <- if (is.null(kv) || length(kv) == 0L) NULL else kv[[1L]]
+      if (is.null(tbl) || !"metadata_json" %in% tbl$key) {
+        return(none)
+      }
+      raw <- tbl$value[tbl$key == "metadata_json"][[1L]]
+      cols <- jsonlite::fromJSON(raw, simplifyVector = FALSE)$columns
+      if (is.null(cols)) {
+        return(none)
+      }
+      nms <- vapply(
+        cols,
+        function(cl) as.character(cl$name %||% NA_character_)[[1L]],
+        character(1)
+      )
+      lbs <- vapply(
+        cols,
+        function(cl) as.character(cl$label %||% NA_character_)[[1L]],
+        character(1)
+      )
+      keep <- !is.na(nms) & nzchar(nms) & !is.na(lbs) & nzchar(lbs)
+      stats::setNames(lbs[keep], nms[keep])
+    },
+    error = function(e) none
   )
 }
 
@@ -332,6 +374,80 @@ column_precision <- function(con, name, column, library = "WORK") {
     qview
   )
   as.integer(DBI::dbGetQuery(con@con, sql)$p)
+}
+
+# ---- column_range ----------------------------------------------------------
+
+#' Min / median / max of a numeric column (pushed down)
+#'
+#' The three summary landmarks of a measure -- `MIN`, `MEDIAN`, `MAX` --
+#' computed entirely in DuckDB over the dataset's view; only the three scalars
+#' cross back into R. Drives a variable peek (a one-line distribution preview)
+#' in a role editor without materializing the column.
+#'
+#' @details
+#' **Forgiving by contract.** Like [column_precision()], an absent or
+#' non-numeric column returns the all-`NA` shape rather than aborting, so a
+#' caller needs no presence/type guard. Missing values are ignored by the
+#' aggregates; an all-missing column also returns all-`NA`.
+#'
+#' @param con *The catalog.* `<catalog>: required`. From [engine_open()].
+#' @param name *Dataset name.* `<character(1)>: required`. As listed by
+#'   [catalog_grid()].
+#' @param column *Column to summarize.* `<character(1)>: required`.
+#' @param library *Library node.* `<character(1)>: default "WORK"`.
+#'
+#' @return *`<list>`.* `list(min, median, max)`, each `<numeric(1)>`; all
+#'   `NA_real_` when the column is absent, non-numeric, or all-missing.
+#'
+#' @examples
+#' # ---- Example 1: landmarks of a measure ----
+#' #
+#' # Three scalars come back; the column itself never leaves DuckDB.
+#' df <- data.frame(AGE = c(70, 82, 68, 75, NA), SEX = c("M", "F", "M", "F", "M"))
+#' pq <- tempfile(fileext = ".parquet")
+#' nanoparquet::write_parquet(df, pq)
+#' con <- engine_open()
+#' register_dataset(con, "ADSL", pq)
+#' column_range(con, "ADSL", "AGE")
+#'
+#' # ---- Example 2: a non-numeric or absent column returns the NA shape ----
+#' #
+#' # No guard needed at the call site -- the contract mirrors
+#' # column_precision().
+#' column_range(con, "ADSL", "SEX")
+#' engine_close(con)
+#'
+#' @seealso [column_precision()] for the decimal-places probe;
+#'   [value_counts()] for the categorical peek.
+#' @export
+column_range <- function(con, name, column, library = "WORK") {
+  .check_catalog(con)
+  entry <- .require_entry(con, name, library)
+  qview <- DBI::dbQuoteIdentifier(con@con, entry$view_name)
+  desc <- DBI::dbGetQuery(con@con, paste0("DESCRIBE SELECT * FROM ", qview))
+  i <- match(column, desc$column_name)
+  none <- list(min = NA_real_, median = NA_real_, max = NA_real_)
+  if (is.na(i) || !.is_numeric_type(desc$column_type[[i]])) {
+    return(none)
+  }
+  qcol <- DBI::dbQuoteIdentifier(con@con, column)
+  sql <- paste0(
+    "SELECT MIN(",
+    qcol,
+    ") AS lo, MEDIAN(",
+    qcol,
+    ") AS mid, MAX(",
+    qcol,
+    ") AS hi FROM ",
+    qview
+  )
+  res <- DBI::dbGetQuery(con@con, sql)
+  list(
+    min = as.numeric(res$lo),
+    median = as.numeric(res$mid),
+    max = as.numeric(res$hi)
+  )
 }
 
 # ---- structure heuristic --------------------------------------------------

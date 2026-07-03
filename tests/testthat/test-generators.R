@@ -108,7 +108,7 @@ test_that("generators() has no leftover preset-flavored ids", {
 })
 
 test_that("option_schema still covers exactly the engine-consumed keys", {
-  expect_setequal(option_schema("summary")$key, "decimals")
+  expect_setequal(option_schema("summary")$key, c("decimals", "stats"))
   expect_setequal(
     option_schema("line")$key,
     c(
