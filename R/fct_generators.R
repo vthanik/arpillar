@@ -207,7 +207,13 @@
   .OPT("pagefoot", "Running footer", "band", NULL),
   # list of list(label =, cols =) records; unset = the default single
   # "Treatment Group" band over every arm column.
-  .OPT("spans", "Spanning header", "spans", NULL)
+  .OPT("spans", "Spanning header", "spans", NULL),
+  # HEAVY: page_by re-groups the ARD (one table page per level). page_n
+  # "headers" recomputes each arm's (N=) per page; "banner" is deferred.
+  .OPT("page_by", "Page by", "text", NULL),
+  .OPT("page_n", "Per-page N", "choice", "off", c("off", "headers")),
+  .OPT("page_banner", "Banner label", "text", NULL),
+  .OPT("panels", "Panels (column groups)", "int", 1L)
 )
 
 # ---- generators / generator -------------------------------------------------

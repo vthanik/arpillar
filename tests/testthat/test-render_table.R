@@ -1032,3 +1032,106 @@ test_that("options$spans replaces the default band in the emitted RTF", {
   expect_match(txt, "Study Arms", fixed = TRUE)
   expect_no_match(txt, "Treatment Group", fixed = TRUE)
 })
+
+# ---- page-by / per-page N / banner / panels ---------------------------------
+
+.pageby_adsl <- function(dir) {
+  # NA-free (the .write_adsl NA rows draw a cards removal warning under a
+  # two-variable .by).
+  df <- data.frame(
+    USUBJID = sprintf("S%02d", 1:8),
+    TRT01P = c("A", "B", "A", "B", "A", "B", "A", "B"),
+    AGE = c(30, 40, 50, 60, 55, 33, 44, 51),
+    SEX = c("M", "F", "M", "F", "F", "M", "M", "F"),
+    stringsAsFactors = FALSE
+  )
+  pq <- file.path(dir, "adsl_pb.parquet")
+  nanoparquet::write_parquet(df, pq)
+  pq
+}
+
+.pageby_object <- function() {
+  object(
+    id = "t1",
+    type = "summary",
+    dataset = "ADSL",
+    options = list(
+      page_by = "SEX",
+      page_n = "headers",
+      page_banner = "Sex: {SEX}"
+    ),
+    roles = list(
+      role(slot = "treatment", items = list(data_item(name = "TRT01P"))),
+      role(
+        slot = "summarize",
+        items = list(data_item(name = "AGE", role_type = "measure"))
+      )
+    )
+  )
+}
+
+test_that("page_by stacks one wide block per level with a .page column", {
+  dir <- withr::local_tempdir()
+  pq <- .pageby_adsl(dir)
+  con <- engine_open()
+  withr::defer(engine_close(con))
+  register_dataset(con, "ADSL", pq)
+
+  obj <- .pageby_object()
+  disp <- render_display(build_ard(con, obj), obj)
+  expect_true(".page" %in% names(disp))
+  expect_setequal(unique(disp$.page), c("F", "M"))
+  # Same column set on every page (arms computed on the FULL ARD).
+  expect_identical(setdiff(names(disp), c("label", ".page")), c("A", "B"))
+})
+
+test_that("the page-by RTF carries right-aligned banners and per-page Ns", {
+  dir <- withr::local_tempdir()
+  pq <- .pageby_adsl(dir)
+  con <- engine_open()
+  withr::defer(engine_close(con))
+  register_dataset(con, "ADSL", pq)
+
+  obj <- .pageby_object()
+  ard <- build_ard(con, obj)
+  f1 <- file.path(dir, "pb1.rtf")
+  f2 <- file.path(dir, "pb2.rtf")
+  render_rtf(ard, obj, f1)
+  render_rtf(ard, obj, f2)
+  expect_identical(
+    readBin(f1, "raw", file.info(f1)$size),
+    readBin(f2, "raw", file.info(f2)$size)
+  )
+  txt <- paste(readLines(f1, warn = FALSE), collapse = "\n")
+  expect_match(txt, "Sex: F", fixed = TRUE)
+  expect_match(txt, "Sex: M", fixed = TRUE)
+  # The banner is RIGHT-aligned (global-requirements variance, user
+  # decision 2026-07-04) -- \qr on the banner paragraph.
+  expect_match(txt, "\\qr {\\b Sex:", fixed = TRUE)
+  # Per-page arm header Ns.
+  expect_match(txt, "(N=", fixed = TRUE)
+
+  golden <- file.path(dir, "pageby.rtf")
+  render_rtf(ard, obj, golden)
+  expect_snapshot_file(
+    golden,
+    name = "pageby.rtf",
+    compare = compare_file_binary
+  )
+})
+
+test_that("panels > 1 attaches pagination; 1/absent leaves the spec alone", {
+  dir <- withr::local_tempdir()
+  pq <- .write_adsl(dir)
+  con <- engine_open()
+  withr::defer(engine_close(con))
+  register_dataset(con, "ADSL", pq)
+
+  obj <- .demo_object()
+  ard <- build_ard(con, obj)
+  base <- render_spec(ard, obj)
+  p2 <- S7::set_props(obj, options = list(panels = 2L))
+  spec2 <- render_spec(ard, p2)
+  expect_identical(spec2@pagination@panels, 2L)
+  expect_null(base@pagination)
+})

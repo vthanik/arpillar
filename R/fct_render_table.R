@@ -146,12 +146,67 @@ render_display <- function(ard, object) {
   stats <- .stats_opt(object)
 
   # Build the row blocks in summarize order, then rbind into one frame.
-  blocks <- lapply(items, function(it) {
-    .display_block(d, it, arms, decimals, stats)
-  })
-  out <- do.call(rbind, c(blocks, list(stringsAsFactors = FALSE)))
+  build_wide <- function(dd) {
+    blocks <- lapply(items, function(it) {
+      .display_block(dd, it, arms, decimals, stats)
+    })
+    out <- do.call(rbind, c(blocks, list(stringsAsFactors = FALSE)))
+    rownames(out) <- NULL
+    out
+  }
+
+  # page_by (HEAVY): one wide block per page level, stacked with a
+  # trailing `.page` column -- render_spec()'s subgroup application
+  # partitions on it (tabular auto-hides it). Arm columns are computed on
+  # the FULL ARD so every page carries the same column set.
+  pb <- .page_by_opt(object)
+  pages <- if (is.null(pb)) character(0) else .page_values(d)
+  if (length(pages) == 0L) {
+    return(build_wide(d))
+  }
+  out <- do.call(
+    rbind,
+    c(
+      lapply(pages, function(p) {
+        w <- build_wide(.page_slice(d, p))
+        w$.page <- p
+        w
+      }),
+      list(stringsAsFactors = FALSE)
+    )
+  )
   rownames(out) <- NULL
   out
+}
+
+# ---- page-by helpers -------------------------------------------------------
+
+#' The second grouping level (`group2_level`, the page-by variable) as a
+#' plain character vector, NA where absent.
+#' @noRd
+.g2_chr <- function(d) {
+  if (!"group2_level" %in% names(d)) {
+    return(rep(NA_character_, nrow(d)))
+  }
+  vapply(
+    d$group2_level,
+    function(x) if (length(x)) as.character(x[[1L]]) else NA_character_,
+    character(1)
+  )
+}
+
+#' The page-by level values in ARD appearance order.
+#' @noRd
+.page_values <- function(d) {
+  g <- .g2_chr(d)
+  unique(g[!is.na(g)])
+}
+
+#' The ARD rows belonging to one page-by level.
+#' @noRd
+.page_slice <- function(d, p) {
+  g <- .g2_chr(d)
+  d[!is.na(g) & g == p, , drop = FALSE]
 }
 
 # ---- per-item display blocks ----------------------------------------------
@@ -722,7 +777,8 @@ render_display <- function(ard, object) {
 #' @export
 render_spec <- function(ard, object) {
   disp <- render_display(ard, object)
-  arms <- setdiff(names(disp), "label")
+  arms <- setdiff(names(disp), c("label", ".page"))
+  d <- as.data.frame(ard)
 
   spec <- tabular::tabular(
     disp,
@@ -732,12 +788,10 @@ render_spec <- function(ard, object) {
   # Geometry + page chrome FIRST: `.pin_col_widths()` measures autofit under
   # the spec's preset, so the preset must be attached before the pin.
   spec <- .apply_preset(spec, object)
-  spec <- .apply_cols(
-    spec,
-    arms,
-    .header_n_labels(as.data.frame(ard), object, arms)
-  )
+  spec <- .apply_cols(spec, arms, .header_n_labels(d, object, arms))
   spec <- .apply_spans(spec, object, arms)
+  spec <- .apply_subgroup(spec, object, d, disp)
+  spec <- .apply_panels(spec, object)
   .pin_col_widths(spec, .printable_width_in(object))
 }
 
@@ -1015,6 +1069,69 @@ render_rtf <- function(ard, object, path) {
   )
 }
 
+#' Partition the spec by the display frame's `.page` column when the
+#' object carries `page_by`: one table page per level, a hard break
+#' between levels, a banner line per page. Global-requirements variance
+#' (user decision 2026-07-04): the banner is RIGHT-aligned, not tabular's
+#' centered default. `page_n = "headers"` recomputes every arm's `(N=)`
+#' per page via `subgroup(big_n =)`.
+#' @noRd
+.apply_subgroup <- function(spec, object, d, disp) {
+  pb <- .page_by_opt(object)
+  if (is.null(pb) || !".page" %in% names(disp)) {
+    return(spec)
+  }
+  label <- .chr1_opt(object, "page_banner")
+  label <- if (is.null(label)) {
+    paste0(pb, ": {.page}")
+  } else {
+    # The user template names the page-by column ("Sex: {SEX}"); the
+    # display frame carries it as `.page`.
+    gsub(paste0("{", pb, "}"), "{.page}", label, fixed = TRUE)
+  }
+  big <- NULL
+  mode <- .choice_opt(object, "page_n", c("off", "headers")) %||% "off"
+  if (identical(mode, "headers")) {
+    big <- .page_big_ns(d, setdiff(names(disp), c("label", ".page")))
+  }
+  spec <- tabular::subgroup(spec, by = ".page", label = label, big_n = big)
+  tabular::style(
+    spec,
+    halign = "right",
+    .at = tabular::cells_subgroup_labels()
+  )
+}
+
+#' Per-page, per-arm population Ns for `subgroup(big_n =)` (long shape:
+#' page level x arm x N). An arm-page combination with no N stat gets 0.
+#' @noRd
+.page_big_ns <- function(d, arms) {
+  pages <- .page_values(d)
+  do.call(
+    rbind,
+    lapply(pages, function(p) {
+      ns <- .arm_big_ns(.page_slice(d, p), arms)
+      ns[is.na(ns)] <- 0
+      data.frame(
+        .page = p,
+        arm = names(ns),
+        n = as.integer(round(ns)),
+        stringsAsFactors = FALSE
+      )
+    })
+  )
+}
+
+#' Horizontal panels via `tabular::paginate()` when `options$panels > 1`.
+#' @noRd
+.apply_panels <- function(spec, object) {
+  p <- suppressWarnings(as.integer(object@options$panels))
+  if (length(p) != 1L || is.na(p) || p <= 1L) {
+    return(spec)
+  }
+  tabular::paginate(spec, panels = p)
+}
+
 #' Attach the column header band(s): the user's `options$spans` bands when
 #' any are valid, else the historic single "Treatment Group" band over
 #' every arm. A span names a band `label` and the arm `cols` it covers;
@@ -1159,8 +1276,19 @@ render_rtf <- function(ard, object, path) {
 .pin_col_widths <- function(spec, printable_in = .RTF_PRINTABLE_IN) {
   grid <- tabular::as_grid(spec)
   cols <- grid@metadata$cols
-  widths <- vapply(cols, function(cs) cs@width, numeric(1))
-  if (length(widths) == 0L || anyNA(widths) || any(widths <= 0)) {
+  widths <- vapply(
+    cols,
+    function(cs) {
+      w <- cs@width
+      if (length(w) != 1L || !is.numeric(w) || is.na(w)) NA_real_ else w
+    },
+    numeric(1)
+  )
+  # A subgroup partition column (`.page`) is auto-hidden at ENGINE time,
+  # so the grid still lists it with a non-numeric width -- skip it (and
+  # anything like it); only genuinely displayed columns get pinned.
+  pin <- !is.na(widths) & widths > 0
+  if (!any(pin)) {
     cli::cli_abort(
       c(
         "Internal: 'tabular' no longer resolves column widths to inches.",
@@ -1169,6 +1297,8 @@ render_rtf <- function(ard, object, path) {
       class = "arpillar_error_internal"
     )
   }
+  cols <- cols[pin]
+  widths <- widths[pin]
   spare <- printable_in - sum(widths)
   widths <- widths + min(.RTF_WIDTH_SLACK_IN, max(0, spare / length(widths)))
   specs <- Map(

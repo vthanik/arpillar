@@ -22,7 +22,11 @@ test_that("layout_schema returns the option-schema frame shape", {
       "width_mode",
       "pagehead",
       "pagefoot",
-      "spans"
+      "spans",
+      "page_by",
+      "page_n",
+      "page_banner",
+      "panels"
     )
   )
   expect_in(

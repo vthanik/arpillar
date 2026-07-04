@@ -17,4 +17,8 @@
       10    pagehead         Running header   band
       11    pagefoot         Running footer   band
       12       spans        Spanning header  spans
+      13     page_by                Page by   text
+      14      page_n             Per-page N choice
+      15 page_banner           Banner label   text
+      16      panels Panels (column groups)    int
 

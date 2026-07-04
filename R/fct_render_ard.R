@@ -116,18 +116,19 @@ build_ard <- function(con, object) {
   arm <- .arm_var(object)
   items <- .summarize_items(object)
   vars <- vapply(items, function(it) it@name, character(1))
+  page_by <- .page_by_opt(object)
 
-  # Column visibility: pull only the arm + summarize columns, scoped by the
-  # population filters. Nothing else leaves DuckDB.
-  needed <- unique(c(arm, vars))
+  # Column visibility: pull only the arm + summarize (+ page-by) columns,
+  # scoped by the population filters. Nothing else leaves DuckDB.
+  needed <- unique(c(arm, vars, page_by))
   data <- .collect_filtered(con, object@dataset, needed, object@filters)
   .require_present(needed, names(data), object@dataset)
 
   build <- function(dat) {
     switch(
       object@type,
-      summary = .ard_summary(dat, items, arm),
-      crosstab = .ard_crosstab(dat, items, arm),
+      summary = .ard_summary(dat, items, arm, page_by),
+      crosstab = .ard_crosstab(dat, items, arm, page_by),
       cli::cli_abort(
         c(
           "Cannot build an ARD for this output.",
@@ -205,9 +206,9 @@ build_ard <- function(con, object) {
 #' population N, not the non-missing count). `ard_stack(.by = arm)` splits every
 #' call by the treatment arm AND preserves the calls' appearance order.
 #' @noRd
-.ard_summary <- function(data, items, arm) {
+.ard_summary <- function(data, items, arm, page_by = NULL) {
   quos <- lapply(items, function(it) .item_call(it, data))
-  .stack_by_arm(data, quos, arm)
+  .stack_by_arm(data, quos, arm, page_by)
 }
 
 #' A 2-way categorical crosstab: the row category x the treatment arm.
@@ -215,7 +216,7 @@ build_ard <- function(con, object) {
 #' Same population-N percent base as the summary categorical leg. The row
 #' variable is the first (and here only) summarize category item.
 #' @noRd
-.ard_crosstab <- function(data, items, arm) {
+.ard_crosstab <- function(data, items, arm, page_by = NULL) {
   cats <- Filter(function(it) it@role_type == "category", items)
   if (length(cats) == 0L) {
     cli::cli_abort(
@@ -229,7 +230,7 @@ build_ard <- function(con, object) {
     )
   }
   quos <- lapply(cats, function(it) .tabulate_call(it, data))
-  .stack_by_arm(data, quos, arm)
+  .stack_by_arm(data, quos, arm, page_by)
 }
 
 #' A SOC>PT (or PT-only) subject-level AE incidence ARD.
@@ -299,8 +300,21 @@ build_ard <- function(con, object) {
 #' `ard_stack` preserves the quosures' appearance order and grafts the `.by`
 #' grouping onto each; the returned object is a `card` tibble.
 #' @noRd
-.stack_by_arm <- function(data, quos, arm) {
-  rlang::inject(cards::ard_stack(data, !!!quos, .by = rlang::sym(arm)))
+.stack_by_arm <- function(data, quos, arm, page_by = NULL) {
+  by_syms <- rlang::syms(c(arm, page_by))
+  rlang::inject(cards::ard_stack(data, !!!quos, .by = c(!!!by_syms)))
+}
+
+#' The `page_by` layout option: a single column name, or NULL. Only the
+#' summary/crosstab legs honor it (occurrence ignores it, documented on
+#' `layout_schema()`).
+#' @noRd
+.page_by_opt <- function(object) {
+  v <- object@options$page_by
+  if (is.null(v) || length(v) != 1L || is.na(v) || !nzchar(v)) {
+    return(NULL)
+  }
+  as.character(v)
 }
 
 # ---- role extraction ------------------------------------------------------
