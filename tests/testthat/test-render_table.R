@@ -1135,3 +1135,50 @@ test_that("panels > 1 attaches pagination; 1/absent leaves the spec alone", {
   expect_identical(spec2@pagination@panels, 2L)
   expect_null(base@pagination)
 })
+
+test_that("paging by a summarized variable drops its row block, not the render", {
+  # Regression (live repro): page_by = SEX while SEX is ALSO a summarize
+  # item made cards abort on the duplicated column. The page split now
+  # removes the variable's own rows (submission convention).
+  dir <- withr::local_tempdir()
+  pq <- .pageby_adsl(dir)
+  con <- engine_open()
+  withr::defer(engine_close(con))
+  register_dataset(con, "ADSL", pq)
+
+  obj <- object(
+    id = "t1",
+    type = "summary",
+    dataset = "ADSL",
+    options = list(page_by = "SEX"),
+    roles = list(
+      role(slot = "treatment", items = list(data_item(name = "TRT01P"))),
+      role(
+        slot = "summarize",
+        items = list(
+          data_item(name = "AGE", role_type = "measure"),
+          data_item(name = "SEX", role_type = "category")
+        )
+      )
+    )
+  )
+  disp <- render_display(build_ard(con, obj), obj)
+  expect_true(".page" %in% names(disp))
+  expect_false(any(grepl("^SEX", trimws(disp$label))))
+
+  # Paging by the ONLY summarize variable is a clear classed error.
+  lone <- object(
+    id = "t2",
+    type = "summary",
+    dataset = "ADSL",
+    options = list(page_by = "SEX"),
+    roles = list(
+      role(slot = "treatment", items = list(data_item(name = "TRT01P"))),
+      role(
+        slot = "summarize",
+        items = list(data_item(name = "SEX", role_type = "category"))
+      )
+    )
+  )
+  expect_error(build_ard(con, lone), class = "arpillar_error_input")
+})

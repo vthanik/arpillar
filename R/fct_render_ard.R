@@ -115,8 +115,12 @@ build_ard <- function(con, object) {
 
   arm <- .arm_var(object)
   items <- .summarize_items(object)
-  vars <- vapply(items, function(it) it@name, character(1))
   page_by <- .page_by_opt(object)
+  # A variable cannot be a page split AND a summarized row block at once
+  # (cards rejects the duplicated column); paging by it removes its rows,
+  # the standard submission convention.
+  items <- .drop_page_by_item(items, page_by)
+  vars <- vapply(items, function(it) it@name, character(1))
 
   # Column visibility: pull only the arm + summarize (+ page-by) columns,
   # scoped by the population filters. Nothing else leaves DuckDB.
@@ -303,6 +307,28 @@ build_ard <- function(con, object) {
 .stack_by_arm <- function(data, quos, arm, page_by = NULL) {
   by_syms <- rlang::syms(c(arm, page_by))
   rlang::inject(cards::ard_stack(data, !!!quos, .by = c(!!!by_syms)))
+}
+
+#' Drop the page-by variable from the summarize items (its rows are the
+#' page split now). Aborts when that would leave nothing to summarize.
+#' @noRd
+.drop_page_by_item <- function(items, page_by) {
+  if (is.null(page_by)) {
+    return(items)
+  }
+  kept <- Filter(function(it) !identical(it@name, page_by), items)
+  if (length(kept) == 0L) {
+    cli::cli_abort(
+      c(
+        "Cannot page by the only summarize variable.",
+        "x" = "{.val {page_by}} is the single summarize item AND the page split.",
+        "i" = "Add another summarize variable, or clear the page-by option."
+      ),
+      class = "arpillar_error_input",
+      call = rlang::caller_env()
+    )
+  }
+  kept
 }
 
 #' The `page_by` layout option: a single column name, or NULL. Only the

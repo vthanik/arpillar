@@ -141,7 +141,9 @@ render_display <- function(ard, object) {
 
   arm_var <- .arm_var(object)
   arms <- .apply_arm_levels(.arm_levels(d, arm_var), .arm_item_levels(object))
-  items <- .summarize_items(object)
+  pb <- .page_by_opt(object)
+  # Mirror build_ard(): the page-by variable has no row block of its own.
+  items <- .drop_page_by_item(.summarize_items(object), pb)
   decimals <- .decimals_opt(object)
   stats <- .stats_opt(object)
 
@@ -159,7 +161,6 @@ render_display <- function(ard, object) {
   # trailing `.page` column -- render_spec()'s subgroup application
   # partitions on it (tabular auto-hides it). Arm columns are computed on
   # the FULL ARD so every page carries the same column set.
-  pb <- .page_by_opt(object)
   pages <- if (is.null(pb)) character(0) else .page_values(d)
   if (length(pages) == 0L) {
     return(build_wide(d))
