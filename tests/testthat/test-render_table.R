@@ -600,3 +600,151 @@ test_that("absent stats renders the full default block (golden-stable)", {
   # the default-elision arframe applies can never change the bytes.
   expect_identical(render_display(build_ard(con, full), full), base)
 })
+
+# ---- layout options (.LAYOUT_SCHEMA consumers) ------------------------------
+
+test_that("a layout-free object attaches NO preset (legacy byte path)", {
+  dir <- withr::local_tempdir()
+  pq <- .write_adsl(dir)
+  con <- engine_open()
+  withr::defer(engine_close(con))
+  register_dataset(con, "ADSL", pq)
+
+  obj <- .demo_object()
+  spec <- render_spec(build_ard(con, obj), obj)
+  # No preset on the spec: the emit renders under the tabular factory
+  # defaults, byte-identical to the pre-layout engine (the goldens pin it).
+  expect_null(spec@preset)
+})
+
+test_that("geometry options land on the spec's preset", {
+  dir <- withr::local_tempdir()
+  pq <- .write_adsl(dir)
+  con <- engine_open()
+  withr::defer(engine_close(con))
+  register_dataset(con, "ADSL", pq)
+
+  obj <- S7::set_props(
+    .demo_object(),
+    options = list(
+      orientation = "portrait",
+      paper = "a4",
+      margins = c(1, 0.75, 1, 0.75),
+      font_family = "sans",
+      font_size = 8,
+      width_mode = "window"
+    )
+  )
+  spec <- render_spec(build_ard(con, obj), obj)
+  expect_identical(spec@preset@orientation, "portrait")
+  expect_identical(spec@preset@paper_size, "a4")
+  expect_identical(as.numeric(spec@preset@margins), c(1, 0.75, 1, 0.75))
+  expect_identical(spec@preset@font_family, "sans")
+  expect_identical(as.numeric(spec@preset@font_size), 8)
+  expect_identical(spec@preset@width_mode, "window")
+})
+
+test_that("printable width follows paper, orientation, and margins", {
+  obj <- .demo_object()
+  # Defaults reproduce the historic letter-landscape constant.
+  expect_identical(arpillar:::.printable_width_in(obj), 9.0)
+  # Portrait A4 with 0.75in left/right margins: 8.27 - 1.5 = 6.77.
+  o2 <- S7::set_props(
+    obj,
+    options = list(
+      orientation = "portrait",
+      paper = "a4",
+      margins = c(1, 0.75, 1, 0.75)
+    )
+  )
+  expect_equal(arpillar:::.printable_width_in(o2), 6.77)
+  # A malformed margins vector falls back to the 1in default (forgiving).
+  o3 <- S7::set_props(obj, options = list(margins = c(1, 2)))
+  expect_identical(arpillar:::.printable_width_in(o3), 9.0)
+})
+
+test_that("pinned widths fit the printable page under the tightest geometry", {
+  dir <- withr::local_tempdir()
+  pq <- .write_adsl(dir)
+  con <- engine_open()
+  withr::defer(engine_close(con))
+  register_dataset(con, "ADSL", pq)
+
+  obj <- S7::set_props(
+    .demo_object(),
+    options = list(orientation = "portrait", paper = "a4", font_size = 8)
+  )
+  spec <- render_spec(build_ard(con, obj), obj)
+  grid <- tabular::as_grid(spec)
+  widths <- vapply(grid@metadata$cols, function(cs) cs@width, numeric(1))
+  expect_lte(sum(widths), arpillar:::.printable_width_in(obj))
+})
+
+test_that("header_n stamps the population N under each arm header", {
+  dir <- withr::local_tempdir()
+  pq <- .write_adsl(dir)
+  con <- engine_open()
+  withr::defer(engine_close(con))
+  register_dataset(con, "ADSL", pq)
+
+  obj <- S7::set_props(.demo_object(), options = list(header_n = "(N={n})"))
+  ard <- build_ard(con, obj)
+  labs <- arpillar:::.header_n_labels(as.data.frame(ard), obj, c("A", "B"))
+  # Population N per arm is 4 (8 subjects, 2 arms) -- NOT AGE's non-missing
+  # 3: the max-over-N scan picks the category denominator (population base).
+  expect_identical(labs[["A"]], "A\n(N=4)")
+  expect_identical(labs[["B"]], "B\n(N=4)")
+
+  # The labels ride the rendered grid's arm col_specs.
+  spec <- render_spec(ard, obj)
+  grid <- tabular::as_grid(spec)
+  grid_labs <- vapply(grid@metadata$cols, function(cs) cs@label, character(1))
+  expect_in(c("A\n(N=4)", "B\n(N=4)"), grid_labs)
+})
+
+test_that("header_n is forgiving: an arm with no N keeps its bare label", {
+  obj <- S7::set_props(.demo_object(), options = list(header_n = "(N={n})"))
+  d <- data.frame(stat_name = character(0))
+  d$group1_level <- list()
+  d$stat <- list()
+  labs <- arpillar:::.header_n_labels(d, obj, c("A", "B"))
+  expect_identical(unname(labs), c("A", "B"))
+})
+
+test_that(".rtf_titles appends options$titles after the main title", {
+  obj <- S7::set_props(
+    .demo_object(),
+    options = list(number = "14.1.1", titles = c("Title 2", "", NA, "Title 3"))
+  )
+  expect_identical(
+    arpillar:::.rtf_titles(obj),
+    c("Table 14.1.1", "Demographics", "Title 2", "Title 3")
+  )
+})
+
+test_that("a render-time band token aborts: the deterministic-emit guard", {
+  obj <- S7::set_props(
+    .demo_object(),
+    options = list(pagefoot = list(left = "Program: x.R", right = "{datetime}"))
+  )
+  expect_error(
+    arpillar:::.band_opt(obj, "pagefoot"),
+    class = "arpillar_error_input"
+  )
+  expect_snapshot(error = TRUE, arpillar:::.band_opt(obj, "pagefoot"))
+})
+
+test_that("band strings keep the deterministic page tokens", {
+  obj <- S7::set_props(
+    .demo_object(),
+    options = list(
+      pagehead = list(
+        left = "Protocol: XYZ-1001",
+        center = "Draft",
+        right = "Page {page} of {npages}"
+      )
+    )
+  )
+  band <- arpillar:::.band_opt(obj, "pagehead")
+  expect_identical(band$right, "Page {page} of {npages}")
+})

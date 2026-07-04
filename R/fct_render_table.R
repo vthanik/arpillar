@@ -688,9 +688,16 @@ render_spec <- function(ard, object) {
     titles = .rtf_titles(object),
     footnotes = .rtf_footnotes(object)
   )
-  spec <- .apply_cols(spec, arms)
+  # Geometry + page chrome FIRST: `.pin_col_widths()` measures autofit under
+  # the spec's preset, so the preset must be attached before the pin.
+  spec <- .apply_preset(spec, object)
+  spec <- .apply_cols(
+    spec,
+    arms,
+    .header_n_labels(as.data.frame(ard), object, arms)
+  )
   spec <- tabular::headers(spec, "Treatment Group" = arms)
-  .pin_col_widths(spec)
+  .pin_col_widths(spec, .printable_width_in(object))
 }
 
 # ---- render_rtf -----------------------------------------------------------
@@ -760,10 +767,15 @@ render_rtf <- function(ard, object, path) {
 # ---- tabular wiring -------------------------------------------------------
 
 #' Attach per-column specs: a plain stub label, decimal-aligned arm columns.
+#' `labels` (from `.header_n_labels()`) overrides an arm's header text; an
+#' arm absent from it keeps its level literal.
 #' @noRd
-.apply_cols <- function(spec, arms) {
+.apply_cols <- function(spec, arms, labels = NULL) {
   arm_specs <- stats::setNames(
-    lapply(arms, function(a) tabular::col_spec(label = a, align = "decimal")),
+    lapply(arms, function(a) {
+      lab <- labels[[a]] %||% a
+      tabular::col_spec(label = lab, align = "decimal")
+    }),
     arms
   )
   col_args <- c(
@@ -773,6 +785,220 @@ render_rtf <- function(ard, object, path) {
   do.call(tabular::cols, col_args)
 }
 
+# ---- layout options (the .LAYOUT_SCHEMA consumers) --------------------------
+
+#' A forgiving scalar-choice layout option: the value when valid, else NULL
+#' (the caller falls back to the schema default). A display option never
+#' aborts a render -- the `.hier_sort_opt()` precedent.
+#' @noRd
+.choice_opt <- function(object, key, choices) {
+  v <- object@options[[key]]
+  if (is.null(v) || length(v) != 1L || is.na(v) || !v %in% choices) {
+    return(NULL)
+  }
+  as.character(v)
+}
+
+#' A forgiving length-1 non-empty string option, else NULL.
+#' @noRd
+.chr1_opt <- function(object, key) {
+  v <- object@options[[key]]
+  if (is.null(v) || length(v) != 1L || is.na(v) || !nzchar(v)) {
+    return(NULL)
+  }
+  as.character(v)
+}
+
+#' The extra title lines from `options$titles`: a character vector with
+#' blanks/NAs dropped, or NULL.
+#' @noRd
+.lines_opt <- function(object, key = "titles") {
+  v <- object@options[[key]]
+  if (is.null(v)) {
+    return(NULL)
+  }
+  v <- as.character(v)
+  v <- v[!is.na(v) & nzchar(v)]
+  if (length(v) == 0L) NULL else v
+}
+
+#' Margins in inches, always length 4 (top/right/bottom/left -- the
+#' 'tabular' `preset(margins =)` order). `options$margins` may be length 1
+#' (all sides) or 4; anything else falls back to the 1in default.
+#' @noRd
+.margins_opt <- function(object) {
+  m <- suppressWarnings(as.numeric(object@options$margins))
+  if (length(m) == 1L && !anyNA(m) && m >= 0) {
+    return(rep(m, 4L))
+  }
+  if (length(m) == 4L && !anyNA(m) && all(m >= 0)) {
+    return(m)
+  }
+  rep(1, 4L)
+}
+
+#' The font size option: a positive scalar, else NULL.
+#' @noRd
+.font_size_opt <- function(object) {
+  v <- suppressWarnings(as.numeric(object@options$font_size))
+  if (length(v) != 1L || is.na(v) || v <= 0) {
+    return(NULL)
+  }
+  v
+}
+
+# Engine-phase 'tabular' page-chrome tokens: these resolve AT RENDER TIME
+# (Sys.time(), the calling script) and would break the byte-deterministic
+# emit -- the golden gate. `{page}` / `{npages}` are backend-phase field
+# codes and deterministic, so they pass through.
+.BAND_FORBIDDEN_TOKENS <- c("{datetime}", "{program_path}", "{program}")
+
+#' Normalize + validate a running-band option (`pagehead` / `pagefoot`):
+#' a `list(left =, center =, right =)` of character vectors (one element
+#' per band row). Returns NULL when unset/empty; ABORTS (this is the one
+#' non-forgiving layout option) when a string carries a render-time token.
+#' @noRd
+.band_opt <- function(object, key) {
+  b <- object@options[[key]]
+  if (is.null(b) || !is.list(b)) {
+    return(NULL)
+  }
+  b <- b[intersect(names(b), c("left", "center", "right"))]
+  b <- lapply(b, function(v) {
+    v <- as.character(v)
+    v[is.na(v)] <- ""
+    v
+  })
+  b <- b[vapply(b, function(v) any(nzchar(v)), logical(1))]
+  if (length(b) == 0L) {
+    return(NULL)
+  }
+  for (tok in .BAND_FORBIDDEN_TOKENS) {
+    if (
+      any(vapply(b, function(v) any(grepl(tok, v, fixed = TRUE)), logical(1)))
+    ) {
+      cli::cli_abort(
+        c(
+          "Non-deterministic token in {.arg {key}}.",
+          "x" = "{.val {tok}} resolves at render time and would break the byte-deterministic emit.",
+          "i" = "Stamp the literal value into the band text before rendering; only the page and npages tokens are backend-resolved and allowed."
+        ),
+        class = "arpillar_error_input",
+        call = rlang::caller_env()
+      )
+    }
+  }
+  b
+}
+
+#' Attach the 'tabular' preset when any layout option departs from the
+#' factory defaults (letter landscape, 1in margins, 10pt mono, content
+#' width). With nothing set the spec is returned UNTOUCHED -- no preset
+#' attached -- so a layout-free object renders byte-identically to the
+#' pre-layout engine.
+#' @noRd
+.apply_preset <- function(spec, object) {
+  knobs <- list()
+  ori <- .choice_opt(object, "orientation", c("landscape", "portrait"))
+  if (!is.null(ori) && ori != "landscape") {
+    knobs$orientation <- ori
+  }
+  paper <- .choice_opt(object, "paper", c("letter", "a4"))
+  if (!is.null(paper) && paper != "letter") {
+    knobs$paper_size <- paper
+  }
+  if (!is.null(object@options$margins)) {
+    m <- .margins_opt(object)
+    if (!all(m == 1)) {
+      knobs$margins <- m
+    }
+  }
+  fam <- .choice_opt(object, "font_family", c("mono", "sans", "serif"))
+  if (!is.null(fam) && fam != "mono") {
+    knobs$font_family <- fam
+  }
+  fs <- .font_size_opt(object)
+  if (!is.null(fs) && fs != 10) {
+    knobs$font_size <- fs
+  }
+  wm <- .choice_opt(object, "width_mode", c("content", "window", "fixed"))
+  if (!is.null(wm) && wm != "content") {
+    knobs$width_mode <- wm
+  }
+  ph <- .band_opt(object, "pagehead")
+  if (!is.null(ph)) {
+    knobs$pagehead <- ph
+  }
+  pf <- .band_opt(object, "pagefoot")
+  if (!is.null(pf)) {
+    knobs$pagefoot <- pf
+  }
+  if (length(knobs) == 0L) {
+    return(spec)
+  }
+  do.call(tabular::preset, c(list(spec), knobs))
+}
+
+# Paper dimensions in inches, portrait width x height.
+.PAPER_IN <- list(letter = c(8.5, 11), a4 = c(8.27, 11.69))
+
+#' The printable page width in inches under the object's layout options:
+#' paper width for the chosen orientation less the left + right margins.
+#' Defaults reproduce the historic letter-landscape constant (11 - 2 = 9.0).
+#' @noRd
+.printable_width_in <- function(object) {
+  paper <- .choice_opt(object, "paper", c("letter", "a4")) %||% "letter"
+  ori <- .choice_opt(object, "orientation", c("landscape", "portrait")) %||%
+    "landscape"
+  m <- .margins_opt(object)
+  dims <- .PAPER_IN[[paper]]
+  page_w <- if (identical(ori, "landscape")) dims[[2L]] else dims[[1L]]
+  max(page_w - m[[2L]] - m[[4L]], 1)
+}
+
+#' Per-arm population Ns scanned from the ARD: the largest `stat_name ==
+#' "N"` value each arm carries. Category denominators are the population N
+#' (>= any measure's non-missing N), so the max is the population count.
+#' `NA` for an arm with no N stat at all.
+#' @noRd
+.arm_big_ns <- function(d, arms) {
+  vapply(
+    arms,
+    function(a) {
+      hit <- .arm_rows(d, a) & d$stat_name == "N"
+      vals <- vapply(d$stat[hit], function(x) .pull_stat(list(x)), numeric(1))
+      vals <- vals[!is.na(vals)]
+      if (length(vals) == 0L) NA_real_ else max(vals)
+    },
+    numeric(1)
+  )
+}
+
+#' Arm header labels under the `header_n` template ("(N={n})"): the arm
+#' level literal plus a second label line with `{n}` substituted by the
+#' arm's population N. NULL when the option is unset; an arm whose N is
+#' unknown keeps its bare literal (forgiving).
+#' @noRd
+.header_n_labels <- function(d, object, arms) {
+  tpl <- .chr1_opt(object, "header_n")
+  if (is.null(tpl)) {
+    return(NULL)
+  }
+  ns <- .arm_big_ns(d, arms)
+  labs <- vapply(
+    arms,
+    function(a) {
+      n <- ns[[a]]
+      if (is.na(n)) {
+        return(a)
+      }
+      paste0(a, "\n", gsub("{n}", formatC(n, format = "d"), tpl, fixed = TRUE))
+    },
+    character(1)
+  )
+  stats::setNames(labs, arms)
+}
+
 # RTF geometry for the default 'tabular' preset (letter landscape, 1in
 # margins, 10pt mono): the printable width pinned columns must share, and
 # the slack added over tabular's exact-fit autofit width. Autofit measures
@@ -780,6 +1006,8 @@ render_rtf <- function(ard, object, path) {
 # break point -- so a viewer whose font metrics run a hair wider (Word
 # substituting Courier New for the embedded mono face) has no choice but to
 # emergency-break mid-cell. The slack absorbs that metric drift.
+# `.RTF_PRINTABLE_IN` is the letter-landscape default; a geometry option
+# (`orientation`/`paper`/`margins`) recomputes it via `.printable_width_in()`.
 .RTF_PRINTABLE_IN <- 9.0
 .RTF_WIDTH_SLACK_IN <- 0.05
 
@@ -790,9 +1018,11 @@ render_rtf <- function(ard, object, path) {
 #' The slack shrinks to whatever the printable area has spare, down to
 #' nothing: a table 'tabular' already had to shrink to the page wraps
 #' either way, and tabular's own overflow warning has fired -- pinning must
-#' not push it further past the page edge.
+#' not push it further past the page edge. MUST run after `.apply_preset()`:
+#' `as_grid()` resolves autofit under the spec's preset, so pinning first
+#' would measure the wrong font/size/page.
 #' @noRd
-.pin_col_widths <- function(spec) {
+.pin_col_widths <- function(spec, printable_in = .RTF_PRINTABLE_IN) {
   grid <- tabular::as_grid(spec)
   cols <- grid@metadata$cols
   widths <- vapply(cols, function(cs) cs@width, numeric(1))
@@ -805,7 +1035,7 @@ render_rtf <- function(ard, object, path) {
       class = "arpillar_error_internal"
     )
   }
-  spare <- .RTF_PRINTABLE_IN - sum(widths)
+  spare <- printable_in - sum(widths)
   widths <- widths + min(.RTF_WIDTH_SLACK_IN, max(0, spare / length(widths)))
   specs <- Map(
     function(cs, w) {
@@ -825,9 +1055,11 @@ render_rtf <- function(ard, object, path) {
 
 #' Title lines for the paper leg -- the same block the screen paints: the
 #' editable TLF number line (`"<number_label> <number>"` from `options`,
-#' when a number is set), the title (or `placeholder` when blank), and the
-#' population subtitle (the first footnote). `placeholder = NULL` drops a
-#' blank title instead -- the figure leg's contract.
+#' when a number is set), the title (or `placeholder` when blank), any
+#' extra `options$titles` lines (the Appendix-I "Title 2 .. Title X"
+#' continuation lines), and the population subtitle (the first footnote).
+#' `placeholder = NULL` drops a blank title instead -- the figure leg's
+#' contract.
 #' @noRd
 .rtf_titles <- function(object, placeholder = "Summary Table") {
   number <- as.character(object@options$number %||% "")[[1L]]
@@ -841,6 +1073,7 @@ render_rtf <- function(ard, object, path) {
   } else if (!is.null(placeholder)) {
     lines <- c(lines, placeholder)
   }
+  lines <- c(lines, .lines_opt(object, "titles"))
   if (length(object@footnotes) > 0L && nzchar(object@footnotes[[1L]])) {
     lines <- c(lines, object@footnotes[[1L]])
   }

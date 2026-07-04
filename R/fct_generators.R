@@ -172,6 +172,38 @@
   )
 )
 
+# Universal layout / page-chrome option keys, valid for every TABLE type (the
+# figure legs ignore them). Distinct from `.OPTION_SCHEMA`: those are
+# per-generator statistical knobs; these are object-level presentation knobs
+# `render_spec()` consumes directly. Every default mirrors the 'tabular'
+# factory preset (letter landscape, 1in margins, 10pt mono, content width),
+# so an object with none of these set renders byte-identically to the
+# pre-layout engine -- the golden gate for the whole schema.
+.LAYOUT_SCHEMA <- list(
+  .OPT("titles", "Additional title lines", "lines", NULL),
+  .OPT("header_n", "Header N template", "text", NULL),
+  .OPT(
+    "orientation",
+    "Orientation",
+    "choice",
+    "landscape",
+    c("landscape", "portrait")
+  ),
+  .OPT("paper", "Paper", "choice", "letter", c("letter", "a4")),
+  .OPT("margins", "Margins (in)", "numvec", NULL),
+  .OPT("font_family", "Font", "choice", "mono", c("mono", "sans", "serif")),
+  .OPT("font_size", "Font size", "int", 10L),
+  .OPT(
+    "width_mode",
+    "Width mode",
+    "choice",
+    "content",
+    c("content", "window", "fixed")
+  ),
+  .OPT("pagehead", "Running header", "band", NULL),
+  .OPT("pagefoot", "Running footer", "band", NULL)
+)
+
 # ---- generators / generator -------------------------------------------------
 
 #' List every registered output generator
@@ -356,6 +388,69 @@ option_schema <- function(type) {
       call = rlang::caller_env()
     )
   }
+  data.frame(
+    key = vapply(sch, `[[`, "", "key"),
+    label = vapply(sch, `[[`, "", "label"),
+    kind = vapply(sch, `[[`, "", "kind"),
+    default = I(lapply(sch, `[[`, "default")),
+    choices = I(lapply(sch, `[[`, "choices")),
+    stringsAsFactors = FALSE
+  )
+}
+
+# ---- layout_schema ----------------------------------------------------------
+
+#' The universal layout and page-chrome option knobs
+#'
+#' Returns the declarative schema for the layout options every TABLE render
+#' leg reads off `object@options` -- extra title lines, the header N
+#' template, page geometry (orientation, paper, margins, font, width mode),
+#' and the running header/footer bands. These are object-level presentation
+#' knobs shared by every table type, distinct from the per-generator
+#' statistical knobs [option_schema()] declares. An Options pane renders its
+#' layout sections directly off this schema, exactly as it renders the
+#' generator section off [option_schema()].
+#'
+#' @details
+#' **Defaults are the engine's own.** Every default here mirrors the
+#' 'tabular' factory preset (letter landscape, 1 inch margins, 10 pt mono,
+#' content-fit columns), so an object carrying none of these keys renders
+#' byte-identically to one predating the schema.
+#'
+#' **Band shape.** The `"band"` kind (`pagehead` / `pagefoot`) stores
+#' `list(left =, center =, right =)` character vectors -- one element per
+#' band row. Strings may carry the backend-resolved `{page}` / `{npages}`
+#' tokens; the render leg REJECTS the render-time `{datetime}` /
+#' `{program}` tokens (they would break the byte-deterministic emit) -- a
+#' caller stamps those as literals before rendering.
+#'
+#' @return *`<data.frame>`.* One row per option: `key <chr>`, `label <chr>`,
+#'   `kind <chr>` (the [option_schema()] kinds plus `"lines"` -- a character
+#'   vector -- and `"band"`), `default` (list-column), `choices`
+#'   (list-column).
+#'
+#' @examples
+#' # ---- Example 1: the layout form keys and kinds ----
+#' #
+#' # `kind` tells an Options pane which widget each layout knob needs; the
+#' # geometry defaults mirror the 'tabular' factory preset.
+#' ls <- layout_schema()
+#' data.frame(key = ls$key, kind = ls$kind)
+#'
+#' # ---- Example 2: geometry defaults match the engine factory ----
+#' #
+#' # An object with no layout options renders under exactly these values, so
+#' # a pane can show them as the resting state.
+#' ls$default[[match("orientation", ls$key)]]
+#'
+#' @seealso
+#' **Generator knobs:** [option_schema()] for the per-type statistical
+#' options.
+#'
+#' **Consumer:** [render_spec()], which applies these to the 'tabular' spec.
+#' @export
+layout_schema <- function() {
+  sch <- .LAYOUT_SCHEMA
   data.frame(
     key = vapply(sch, `[[`, "", "key"),
     label = vapply(sch, `[[`, "", "label"),
