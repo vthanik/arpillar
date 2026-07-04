@@ -1167,7 +1167,15 @@ render_rtf <- function(ard, object, path) {
     if (is.na(lab) || !nzchar(lab) || length(cols) == 0L) {
       return(NULL)
     }
-    list(label = lab, cols = cols)
+    # tabular hard-errors on a band spanning NON-CONTIGUOUS columns (an
+    # intruder arm between the leaves). A display option never aborts a
+    # render: drop the band instead -- the fix is reordering the arms in
+    # the treatment levels editor.
+    idx <- sort(match(cols, arms))
+    if (length(idx) > 1L && any(diff(idx) != 1L)) {
+      return(NULL)
+    }
+    list(label = lab, cols = arms[idx])
   })
   out <- Filter(Negate(is.null), out)
   if (length(out) == 0L) NULL else out

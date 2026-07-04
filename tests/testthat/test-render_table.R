@@ -1182,3 +1182,23 @@ test_that("paging by a summarized variable drops its row block, not the render",
   )
   expect_error(build_ard(con, lone), class = "arpillar_error_input")
 })
+
+test_that("a non-contiguous span is dropped, never an aborted render", {
+  # Live repro: a band over arms A and C with B between them made tabular
+  # abort at grid time. Forgiving contract: the band drops (default band
+  # fallback); the fix is reordering arms in the treatment levels editor.
+  obj <- S7::set_props(
+    .demo_object(),
+    options = list(spans = list(list(label = "Ends", cols = c("A", "C"))))
+  )
+  expect_null(arpillar:::.spans_opt(obj, arms = c("A", "B", "C")))
+  # Contiguous after an arm reorder: kept, and cols normalize to arm order.
+  sp <- arpillar:::.spans_opt(
+    S7::set_props(
+      .demo_object(),
+      options = list(spans = list(list(label = "Ends", cols = c("C", "A"))))
+    ),
+    arms = c("B", "A", "C")
+  )
+  expect_identical(sp[[1]]$cols, c("A", "C"))
+})
