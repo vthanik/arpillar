@@ -237,7 +237,7 @@ test_that("render_spec returns the same spec render_rtf emits (byte gate)", {
 # engine renders `options$source` verbatim and never stamps a date -- byte
 # determinism is the golden-gate property these helpers must preserve.
 
-test_that(".rtf_titles mirrors the screen title block: number, title, subtitle", {
+test_that(".rtf_titles is number + title ONLY -- a footnote never becomes a title line", {
   obj <- object(
     id = "t1",
     type = "summary",
@@ -250,8 +250,7 @@ test_that(".rtf_titles mirrors the screen title block: number, title, subtitle",
     arpillar:::.rtf_titles(obj),
     c(
       "Table 14.1.1",
-      "Demographics and Baseline Characteristics",
-      "Safety Population."
+      "Demographics and Baseline Characteristics"
     )
   )
 })
@@ -285,10 +284,10 @@ test_that(".rtf_footnotes appends the verbatim options$source line", {
     )
   )
 
-  # No source option -> the pre-existing contract, unchanged (the default
-  # line keeps the footnoted-RTF determinism guarantee).
+  # No footnotes and no source -> NULL (2026-07-04: the fabricated
+  # "Population: all subjects." default is gone -- no footnotes, no footer).
   bare <- object(id = "t2", type = "summary", dataset = "ADSL", title = "T")
-  expect_identical(arpillar:::.rtf_footnotes(bare), "Population: all subjects.")
+  expect_null(arpillar:::.rtf_footnotes(bare))
 })
 
 # ---- RTF column widths: pinned autofit + slack ------------------------------
@@ -553,8 +552,9 @@ test_that("options$stats filters and orders the measure statistic rows", {
     which(disp$label == "Age (years)") + 1L,
     which(disp$label == "Sex, n (%)") - 1L
   )])
-  # Exactly the selected rows, in the OPTION's order (Median before n).
-  expect_identical(age_rows, c("Median", "n"))
+  # Exactly the selected rows, in the OPTION's order (Median before n),
+  # plus the trailing group_skip spacer row (blank, default ON).
+  expect_identical(age_rows, c("Median", "n", ""))
 })
 
 test_that("an unknown stats label is ignored, never an error", {
@@ -571,7 +571,7 @@ test_that("an unknown stats label is ignored, never an error", {
     which(disp$label == "Age (years)") + 1L,
     which(disp$label == "Sex, n (%)") - 1L
   )])
-  expect_identical(age_rows, "Median")
+  expect_identical(age_rows, c("Median", ""))
 
   # All-unknown (or empty) falls back to the full default block.
   none <- S7::set_props(obj, options = list(stats = "Mode"))
@@ -999,7 +999,7 @@ test_that(".spans_opt normalizes bands and drops junk forgivingly", {
   expect_null(arpillar:::.spans_opt(none, arms = c("A", "B")))
 })
 
-test_that("no spans renders the historic Treatment Group band (golden-stable)", {
+test_that("no spans renders NO band (2026-07-04 default flip)", {
   dir <- withr::local_tempdir()
   pq <- .write_adsl(dir)
   con <- engine_open()
@@ -1011,7 +1011,9 @@ test_that("no spans renders the historic Treatment Group band (golden-stable)", 
   f <- file.path(dir, "default_band.rtf")
   tabular::emit(spec, f, format = "rtf")
   txt <- paste(readLines(f, warn = FALSE), collapse = "\n")
-  expect_match(txt, "Treatment Group", fixed = TRUE)
+  # No spans set = NO band (2026-07-04): the old implicit "Treatment
+  # Group" band was a fabricated header the spec never asked for.
+  expect_no_match(txt, "Treatment Group", fixed = TRUE)
 })
 
 test_that("options$spans replaces the default band in the emitted RTF", {

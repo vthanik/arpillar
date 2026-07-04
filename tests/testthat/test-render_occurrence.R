@@ -289,6 +289,9 @@ test_that("render_display: a PT row nests directly under its own SOC parent", {
     if (length(later)) min(later) - 1L else nrow(disp)
   }
   gi_children <- disp$label[(gi_idx + 1L):block_end(gi_idx)]
+  # group_skip (default ON) leaves a trailing blank spacer row in every
+  # non-final SOC block -- drop it before the indent assertion.
+  gi_children <- gi_children[nzchar(gi_children)]
   expect_true(all(startsWith(gi_children, "  ")))
   expect_true(any(grepl("Nausea", gi_children)))
   expect_true(any(grepl("Vomiting", gi_children)))

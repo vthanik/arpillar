@@ -205,9 +205,14 @@
   ),
   .OPT("pagehead", "Running header", "band", NULL),
   .OPT("pagefoot", "Running footer", "band", NULL),
-  # list of list(label =, cols =) records; unset = the default single
-  # "Treatment Group" band over every arm column.
+  # list of list(label =, cols =) records; unset = NO band (2026-07-04:
+  # a spanning header exists only when the spec asks for one).
   .OPT("spans", "Spanning header", "spans", NULL),
+  # Blank spacer row between variable/SOC blocks -- the canonical TLF
+  # look, ON by default (2026-07-04).
+  .OPT("group_skip", "Blank row between blocks", "flag", TRUE),
+  # Header text over the stub (row-label) column; blank = none.
+  .OPT("stub_label", "Stub column header", "text", NULL),
   # HEAVY: page_by re-groups the ARD (one table page per level). page_n
   # "headers" recomputes each arm's (N=) per page; "banner" is deferred.
   .OPT("page_by", "Page by", "text", NULL),

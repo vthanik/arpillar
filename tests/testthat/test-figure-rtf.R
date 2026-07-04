@@ -221,9 +221,11 @@ test_that("the figure RTF shares the table title-block and source contract", {
       source = "Source: ADVS - arframe 0.0.0.9000 - 2026-07-03"
     )
   )
+  # Titles carry number + title only -- the footnote is a footnote, never
+  # a promoted title line (2026-07-04).
   expect_identical(
     arpillar:::.rtf_titles(obj, placeholder = NULL),
-    c("Figure 14.2.1", "Mean AVAL by Visit", "Safety Population.")
+    c("Figure 14.2.1", "Mean AVAL by Visit")
   )
   expect_identical(
     arpillar:::.fig_footnotes(obj),

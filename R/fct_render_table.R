@@ -147,11 +147,15 @@ render_display <- function(ard, object) {
   decimals <- .decimals_opt(object)
   stats <- .stats_opt(object)
 
-  # Build the row blocks in summarize order, then rbind into one frame.
+  # Build the row blocks in summarize order, then rbind into one frame --
+  # with a blank spacer row between blocks unless options$group_skip is
+  # FALSE (default ON, 2026-07-04: the canonical TLF look separates
+  # variable blocks).
   build_wide <- function(dd) {
     blocks <- lapply(items, function(it) {
       .display_block(dd, it, arms, decimals, stats)
     })
+    blocks <- .skip_blocks(blocks, arms, .group_skip_opt(object))
     out <- do.call(rbind, c(blocks, list(stringsAsFactors = FALSE)))
     rownames(out) <- NULL
     out
@@ -327,7 +331,14 @@ render_display <- function(ard, object) {
   if (length(hier_vars) == 1L) {
     return(.occ_flat_block(d, hier_vars[[1L]], arms, sort_mode))
   }
-  .occ_nested_block(d, hier_vars[[1L]], hier_vars[[2L]], arms, sort_mode)
+  .occ_nested_block(
+    d,
+    hier_vars[[1L]],
+    hier_vars[[2L]],
+    arms,
+    sort_mode,
+    skip = .group_skip_opt(object)
+  )
 }
 
 #' A 1-level (PT-only) occurrence block: every row at the same depth.
@@ -354,7 +365,7 @@ render_display <- function(ard, object) {
 #' impossible) rendering as an independent child row -- with its own per-SOC
 #' n(%) -- under EACH parent, instead of colliding on the shared PT name.
 #' @noRd
-.occ_nested_block <- function(d, soc_var, pt_var, arms, sort_mode) {
+.occ_nested_block <- function(d, soc_var, pt_var, arms, sort_mode, skip = TRUE) {
   soc_d <- d[d$variable == soc_var, ]
   pt_d <- d[d$variable == pt_var, ]
   parent <- .occ_parent_map(d, soc_var, pt_var)
@@ -381,6 +392,7 @@ render_display <- function(ard, object) {
     })
     do.call(rbind, c(list(header), pt_rows, list(stringsAsFactors = FALSE)))
   })
+  blocks <- .skip_blocks(blocks, arms, skip)
   do.call(rbind, c(blocks, list(stringsAsFactors = FALSE)))
 }
 
@@ -639,6 +651,32 @@ render_display <- function(ard, object) {
   out
 }
 
+#' Interleave a blank spacer row between display blocks -- the
+#' `group_skip` layout option (default ON). The blank row is a real
+#' display row (empty stub, empty cells), so every backend renders it as
+#' vertical whitespace without any tabular grouping machinery.
+#' @noRd
+.skip_blocks <- function(blocks, arms, on) {
+  if (!isTRUE(on) || length(blocks) <= 1L) {
+    return(blocks)
+  }
+  blank <- .row("", rep("", length(arms)), arms)
+  out <- vector("list", 2L * length(blocks) - 1L)
+  for (i in seq_along(blocks)) {
+    out[[2L * i - 1L]] <- blocks[[i]]
+    if (i < length(blocks)) {
+      out[[2L * i]] <- blank
+    }
+  }
+  out
+}
+
+#' The `group_skip` layout option: TRUE unless explicitly disabled.
+#' @noRd
+.group_skip_opt <- function(object) {
+  !identical(object@options$group_skip, FALSE)
+}
+
 #' An item's display label, falling back to the source variable name.
 #' @noRd
 .item_label <- function(it) {
@@ -789,7 +827,7 @@ render_spec <- function(ard, object) {
   # Geometry + page chrome FIRST: `.pin_col_widths()` measures autofit under
   # the spec's preset, so the preset must be attached before the pin.
   spec <- .apply_preset(spec, object)
-  spec <- .apply_cols(spec, arms, .header_n_labels(d, object, arms))
+  spec <- .apply_cols(spec, arms, .header_n_labels(d, object, arms), object)
   spec <- .apply_spans(spec, object, arms)
   spec <- .apply_subgroup(spec, object, d, disp)
   spec <- .apply_panels(spec, object)
@@ -866,7 +904,7 @@ render_rtf <- function(ard, object, path) {
 #' `labels` (from `.header_n_labels()`) overrides an arm's header text; an
 #' arm absent from it keeps its level literal.
 #' @noRd
-.apply_cols <- function(spec, arms, labels = NULL) {
+.apply_cols <- function(spec, arms, labels = NULL, object = NULL) {
   arm_specs <- stats::setNames(
     lapply(arms, function(a) {
       lab <- labels[[a]] %||% a
@@ -874,8 +912,15 @@ render_rtf <- function(ard, object, path) {
     }),
     arms
   )
+  # The stub column header: blank unless options$stub_label names one
+  # (2026-07-04 -- e.g. "Parameter" / "System Organ Class").
+  stub_lab <- if (is.null(object)) {
+    ""
+  } else {
+    as.character(object@options$stub_label %||% "")[[1L]]
+  }
   col_args <- c(
-    list(spec, label = tabular::col_spec(label = "")),
+    list(spec, label = tabular::col_spec(label = stub_lab)),
     arm_specs
   )
   do.call(tabular::cols, col_args)
@@ -1134,15 +1179,17 @@ render_rtf <- function(ard, object, path) {
 }
 
 #' Attach the column header band(s): the user's `options$spans` bands when
-#' any are valid, else the historic single "Treatment Group" band over
-#' every arm. A span names a band `label` and the arm `cols` it covers;
-#' unknown columns are dropped forgivingly (a display option never aborts
-#' a render), an uncovered arm simply renders bandless.
+#' any are valid, else NO band at all (2026-07-04: the historic implicit
+#' "Treatment Group" band was a fabricated header the spec never asked
+#' for -- a spanning header now exists only when `options$spans` says so).
+#' A span names a band `label` and the arm `cols` it covers; unknown
+#' columns are dropped forgivingly (a display option never aborts a
+#' render), an uncovered arm simply renders bandless.
 #' @noRd
 .apply_spans <- function(spec, object, arms) {
   spans <- .spans_opt(object, arms)
   if (is.null(spans)) {
-    return(tabular::headers(spec, "Treatment Group" = arms))
+    return(spec)
   }
   args <- lapply(spans, `[[`, "cols")
   names(args) <- vapply(spans, `[[`, "", "label")
@@ -1328,11 +1375,13 @@ render_rtf <- function(ard, object, path) {
 
 #' Title lines for the paper leg -- the same block the screen paints: the
 #' editable TLF number line (`"<number_label> <number>"` from `options`,
-#' when a number is set), the title (or `placeholder` when blank), any
+#' when a number is set), the title (or `placeholder` when blank), and any
 #' extra `options$titles` lines (the Appendix-I "Title 2 .. Title X"
-#' continuation lines), and the population subtitle (the first footnote).
-#' `placeholder = NULL` drops a blank title instead -- the figure leg's
-#' contract.
+#' continuation lines). Nothing else: the old promotion of the first
+#' footnote into a "population subtitle" fabricated a title line the spec
+#' never carried (audit finding 2026-07-04) -- a footnote renders as a
+#' footnote only. `placeholder = NULL` drops a blank title instead -- the
+#' figure leg's contract.
 #' @noRd
 .rtf_titles <- function(object, placeholder = "Summary Table") {
   number <- as.character(object@options$number %||% "")[[1L]]
@@ -1347,28 +1396,26 @@ render_rtf <- function(ard, object, path) {
     lines <- c(lines, placeholder)
   }
   lines <- c(lines, .lines_opt(object, "titles"))
-  if (length(object@footnotes) > 0L && nzchar(object@footnotes[[1L]])) {
-    lines <- c(lines, object@footnotes[[1L]])
-  }
   if (length(lines) == 0L) {
     return(NULL)
   }
   lines
 }
 
-#' Footnote lines: the object's footnotes (or a single default line -- a
-#' footnote MUST be present so the footnoted RTF stays byte-deterministic),
-#' plus the verbatim `options$source` line when the object carries one. The
-#' engine never stamps a date itself; a caller that wants a dated source
-#' line bakes it into `options$source` before rendering.
+#' Footnote lines: the object's footnotes plus the verbatim
+#' `options$source` line when the object carries one -- or NULL when there
+#' is neither (2026-07-04: the old "Population: all subjects." default was
+#' a fabricated line the spec never carried; no footnotes = no footer,
+#' matching the figure leg). The engine never stamps a date itself; a
+#' caller that wants a dated source line bakes it into `options$source`
+#' before rendering.
 #' @noRd
 .rtf_footnotes <- function(object) {
-  fns <- if (length(object@footnotes) > 0L) {
-    object@footnotes
-  } else {
-    "Population: all subjects."
+  out <- c(as.character(object@footnotes), .rtf_source(object))
+  if (length(out) == 0L) {
+    return(NULL)
   }
-  c(fns, .rtf_source(object))
+  out
 }
 
 #' The verbatim source line from `options$source`, or none.
