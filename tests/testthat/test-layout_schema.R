@@ -13,6 +13,7 @@ test_that("layout_schema returns the option-schema frame shape", {
     c(
       "titles",
       "header_n",
+      "total",
       "orientation",
       "paper",
       "margins",

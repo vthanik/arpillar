@@ -123,20 +123,31 @@ build_ard <- function(con, object) {
   data <- .collect_filtered(con, object@dataset, needed, object@filters)
   .require_present(needed, names(data), object@dataset)
 
-  ard <- switch(
-    object@type,
-    summary = .ard_summary(data, items, arm),
-    crosstab = .ard_crosstab(data, items, arm),
-    cli::cli_abort(
-      c(
-        "Cannot build an ARD for this output.",
-        "x" = "Unsupported {.arg type} {.val {object@type}}.",
-        "i" = "This stage handles {.val summary}, {.val crosstab}, and {.val occurrence}."
-      ),
-      class = "arpillar_error_input",
-      call = rlang::caller_env()
+  build <- function(dat) {
+    switch(
+      object@type,
+      summary = .ard_summary(dat, items, arm),
+      crosstab = .ard_crosstab(dat, items, arm),
+      cli::cli_abort(
+        c(
+          "Cannot build an ARD for this output.",
+          "x" = "Unsupported {.arg type} {.val {object@type}}.",
+          "i" = "This stage handles {.val summary}, {.val crosstab}, and {.val occurrence}."
+        ),
+        class = "arpillar_error_input",
+        call = rlang::caller_env()
+      )
     )
-  )
+  }
+  ard <- build(data)
+  if (isTRUE(object@options$total)) {
+    # The pooled Total arm: the SAME stack over all rows, with the arm
+    # column overwritten to the literal "Total" -- so the Total rows carry
+    # group1_level "Total" and every downstream consumer (cells, header N)
+    # treats it as one more arm. The display leg pins it last.
+    data[[arm]] <- "Total"
+    ard <- cards::bind_ard(ard, build(data), .quiet = TRUE)
+  }
   ard
 }
 
@@ -169,7 +180,19 @@ build_ard <- function(con, object) {
   pop_data <- .collect_filtered(con, pop_dataset, c(id, arm), list())
   .require_present(c(id, arm), names(pop_data), pop_dataset)
 
-  .ard_occurrence(data, hier_vars, arm, pop_data, id)
+  ard <- .ard_occurrence(data, hier_vars, arm, pop_data, id)
+  if (isTRUE(object@options$total)) {
+    # Pooled Total arm: both the event frame and the subject-level
+    # denominator collapse to the "Total" literal (see build_ard()).
+    data[[arm]] <- "Total"
+    pop_data[[arm]] <- "Total"
+    ard <- cards::bind_ard(
+      ard,
+      .ard_occurrence(data, hier_vars, arm, pop_data, id),
+      .quiet = TRUE
+    )
+  }
+  ard
 }
 
 # ---- type legs ------------------------------------------------------------

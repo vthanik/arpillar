@@ -140,7 +140,7 @@ render_display <- function(ard, object) {
   }
 
   arm_var <- .arm_var(object)
-  arms <- .arm_levels(d, arm_var)
+  arms <- .apply_arm_levels(.arm_levels(d, arm_var), .arm_item_levels(object))
   items <- .summarize_items(object)
   decimals <- .decimals_opt(object)
   stats <- .stats_opt(object)
@@ -260,7 +260,10 @@ render_display <- function(ard, object) {
 #' @noRd
 .occurrence_display <- function(d, object) {
   arm_var <- .arm_var(object)
-  arms <- .occ_arm_levels(d, arm_var)
+  arms <- .apply_arm_levels(
+    .occ_arm_levels(d, arm_var),
+    .arm_item_levels(object)
+  )
   hier_items <- .hierarchy_items(object)
   hier_vars <- vapply(hier_items, function(it) it@name, character(1))
   sort_mode <- .hier_sort_opt(object)
@@ -1012,25 +1015,78 @@ render_rtf <- function(ard, object, path) {
   )
 }
 
-#' Arm header labels under the `header_n` template ("(N={n})"): the arm
-#' level literal plus a second label line with `{n}` substituted by the
-#' arm's population N. NULL when the option is unset; an arm whose N is
-#' unknown keeps its bare literal (forgiving).
+#' The treatment/group item's `@levels` metadata (arm order / include /
+#' display-as), or an empty list when the role is absent or multi-item.
+#' @noRd
+.arm_item_levels <- function(object) {
+  r <- .find_role(object, c("treatment", "group"))
+  if (is.null(r) || length(r@items) != 1L) {
+    return(list())
+  }
+  r@items[[1L]]@levels
+}
+
+#' The display recode for one level value, or the value itself.
+#' @noRd
+.meta_display <- function(meta, v) {
+  for (m in meta) {
+    if (identical(as.character(m$value), v)) {
+      dsp <- m$display
+      if (!is.null(dsp) && length(dsp) == 1L && !is.na(dsp) && nzchar(dsp)) {
+        return(as.character(dsp))
+      }
+      return(v)
+    }
+  }
+  v
+}
+
+#' Apply arm `@levels` metadata to the observed arm set: declared order
+#' leads, `include = FALSE` drops an arm, an arm never observed is NEVER
+#' synthesized (no all-zero arm columns -- `expected` is a category-row
+#' concept), and the pooled `"Total"` arm is always pinned last. Falls
+#' back to the observed set whenever metadata would leave zero arms.
+#' @noRd
+.apply_arm_levels <- function(observed, meta) {
+  vals <- observed
+  if (length(meta) > 0L) {
+    lv <- .resolve_levels(observed, meta)
+    vals <- lv$values[lv$values %in% observed]
+    if (length(vals) == 0L) {
+      vals <- observed
+    }
+  }
+  if ("Total" %in% vals) {
+    vals <- c(setdiff(vals, "Total"), "Total")
+  }
+  vals
+}
+
+#' Arm header labels: the arm's display recode (treatment `@levels`
+#' metadata) plus, under the `header_n` template ("(N={n})"), a second
+#' label line with `{n}` substituted by the arm's population N. NULL when
+#' neither is in play; an arm whose N is unknown keeps its single-line
+#' label (forgiving).
 #' @noRd
 .header_n_labels <- function(d, object, arms) {
+  meta <- .arm_item_levels(object)
   tpl <- .chr1_opt(object, "header_n")
-  if (is.null(tpl)) {
+  if (length(meta) == 0L && is.null(tpl)) {
     return(NULL)
   }
-  ns <- .arm_big_ns(d, arms)
+  ns <- if (is.null(tpl)) NULL else .arm_big_ns(d, arms)
   labs <- vapply(
     arms,
     function(a) {
-      n <- ns[[a]]
-      if (is.na(n)) {
-        return(a)
+      base <- .meta_display(meta, a)
+      if (is.null(tpl) || is.na(ns[[a]])) {
+        return(base)
       }
-      paste0(a, "\n", gsub("{n}", formatC(n, format = "d"), tpl, fixed = TRUE))
+      paste0(
+        base,
+        "\n",
+        gsub("{n}", formatC(ns[[a]], format = "d"), tpl, fixed = TRUE)
+      )
     },
     character(1)
   )

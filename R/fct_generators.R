@@ -182,6 +182,9 @@
 .LAYOUT_SCHEMA <- list(
   .OPT("titles", "Additional title lines", "lines", NULL),
   .OPT("header_n", "Header N template", "text", NULL),
+  # HEAVY: the pooled Total arm changes the ARD, not just the display --
+  # the app's cache key includes it (conditionally) and Run re-collects.
+  .OPT("total", "Total column", "flag", FALSE),
   .OPT(
     "orientation",
     "Orientation",

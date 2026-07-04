@@ -855,3 +855,121 @@ test_that("an expected level renders as a zero row on real cells", {
   expect_identical(nrow(u), 1L)
   expect_match(u$A, "^0")
 })
+
+# ---- GROUP ADVANCED: arm order, arm recode, Total column --------------------
+
+test_that("treatment @levels reorders and recodes arms; Total pins last", {
+  dir <- withr::local_tempdir()
+  pq <- .write_adsl(dir)
+  con <- engine_open()
+  withr::defer(engine_close(con))
+  register_dataset(con, "ADSL", pq)
+
+  obj <- object(
+    id = "t1",
+    type = "summary",
+    dataset = "ADSL",
+    options = list(total = TRUE, header_n = "(N={n})"),
+    roles = list(
+      role(
+        slot = "treatment",
+        items = list(data_item(
+          name = "TRT01P",
+          levels = list(
+            list(value = "B", display = "Drug B"),
+            list(value = "A")
+          )
+        ))
+      ),
+      role(
+        slot = "summarize",
+        items = list(
+          data_item(name = "AGE", role_type = "measure"),
+          data_item(name = "SEX", role_type = "category")
+        )
+      )
+    )
+  )
+  ard <- build_ard(con, obj)
+  disp <- render_display(ard, obj)
+  # Declared order (B before A), pooled Total pinned last.
+  expect_identical(names(disp), c("label", "B", "A", "Total"))
+  # Pooled Total n for AGE = 7 (S03 is NA in the fixture) -- pooling
+  # respects missingness.
+  n_row <- disp[trimws(disp$label) == "n", ]
+  expect_identical(n_row$Total, "7")
+
+  labs <- arpillar:::.header_n_labels(
+    as.data.frame(ard),
+    obj,
+    c("B", "A", "Total")
+  )
+  expect_identical(labs[["B"]], "Drug B\n(N=4)")
+  expect_identical(labs[["Total"]], "Total\n(N=8)")
+})
+
+test_that("arm exclusion drops the column; metadata never synthesizes an arm", {
+  obs <- c("A", "B")
+  # include = FALSE drops B.
+  expect_identical(
+    arpillar:::.apply_arm_levels(obs, list(list(value = "B", include = FALSE))),
+    "A"
+  )
+  # expected = TRUE on an unobserved arm is IGNORED (no all-zero columns).
+  expect_identical(
+    arpillar:::.apply_arm_levels(obs, list(list(value = "C", expected = TRUE))),
+    obs
+  )
+  # Metadata that would leave zero arms falls back to the observed set.
+  expect_identical(
+    arpillar:::.apply_arm_levels(
+      obs,
+      list(
+        list(value = "A", include = FALSE),
+        list(value = "B", include = FALSE)
+      )
+    ),
+    obs
+  )
+})
+
+test_that("total = TRUE pools the occurrence denominator too", {
+  # The occurrence Total needs BOTH frames pooled (event + population);
+  # exercise through the public seam on a minimal AE fixture.
+  dir <- withr::local_tempdir()
+  adsl <- data.frame(
+    USUBJID = sprintf("S%02d", 1:6),
+    TRT01P = rep(c("A", "B"), 3),
+    stringsAsFactors = FALSE
+  )
+  adae <- data.frame(
+    USUBJID = c("S01", "S01", "S02", "S03", "S04"),
+    TRT01P = c("A", "A", "B", "A", "B"),
+    AEDECOD = c("Nausea", "Nausea", "Nausea", "Headache", "Nausea"),
+    stringsAsFactors = FALSE
+  )
+  p1 <- file.path(dir, "adsl.parquet")
+  p2 <- file.path(dir, "adae.parquet")
+  nanoparquet::write_parquet(adsl, p1)
+  nanoparquet::write_parquet(adae, p2)
+  con <- engine_open()
+  withr::defer(engine_close(con))
+  register_dataset(con, "ADSL", p1)
+  register_dataset(con, "ADAE", p2)
+
+  obj <- object(
+    id = "ae1",
+    type = "occurrence",
+    dataset = "ADAE",
+    options = list(population = "ADSL", total = TRUE),
+    roles = list(
+      role(slot = "treatment", items = list(data_item(name = "TRT01P"))),
+      role(slot = "hierarchy", items = list(data_item(name = "AEDECOD")))
+    )
+  )
+  disp <- render_display(build_ard(con, obj), obj)
+  expect_identical(names(disp), c("label", "A", "B", "Total"))
+  # Nausea: S01 + S02 + S04 = 3 subjects of 6 -> "3 (50.0)" pooled.
+  nausea <- disp[trimws(disp$label) == "Nausea", ]
+  expect_match(nausea$Total, "^3")
+})
