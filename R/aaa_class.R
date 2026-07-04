@@ -36,6 +36,14 @@ NULL
 #' @param format *Rendering hints.* `<list>: default list()`. Free-form named
 #'   list; may hold named atomic vectors (e.g. `c(mean = 1, sd = 2)`) whose
 #'   names survive JSON round-trip via the shared value codec.
+#' @param levels *Category level metadata.* `<list>: default list()`. Zero or
+#'   more per-level records `list(value =, display =, include =, expected =)`;
+#'   list order is the display order. `value` `<character(1)>` is required;
+#'   `display` `<character(1) | NULL>` relabels the level on paper;
+#'   `include = FALSE` drops the level from the display; `expected = TRUE`
+#'   renders it as a zero row even when the data never observes it. An empty
+#'   list means engine order, every observed level, verbatim labels -- the
+#'   pre-levels behavior, byte-identical.
 #'
 #' @return *`data_item` S7 object.*
 #' @export
@@ -46,7 +54,8 @@ data_item <- S7::new_class(
     name = S7::new_property(S7::class_character, default = NULL),
     label = S7::new_property(S7::class_character, default = ""),
     role_type = S7::new_property(S7::class_character, default = "category"),
-    format = S7::new_property(S7::class_list, default = quote(list()))
+    format = S7::new_property(S7::class_list, default = quote(list())),
+    levels = S7::new_property(S7::class_list, default = quote(list()))
   ),
   validator = function(self) {
     .check_scalar_chr(self@name, "name")
@@ -62,6 +71,21 @@ data_item <- S7::new_class(
         class = "arpillar_error_input",
         call = rlang::caller_env()
       )
+    }
+    for (m in self@levels) {
+      v <- if (is.list(m)) m$value else NULL
+      ok <- is.character(v) && length(v) == 1L && !is.na(v) && nzchar(v)
+      if (!ok) {
+        cli::cli_abort(
+          c(
+            "Invalid {.arg levels} entry on a {.cls data_item}.",
+            "x" = "Every entry must be a list carrying a non-empty {.field value} string.",
+            "i" = "Shape: list(value =, display =, include =, expected =)."
+          ),
+          class = "arpillar_error_input",
+          call = rlang::caller_env()
+        )
+      }
     }
     NULL
   }

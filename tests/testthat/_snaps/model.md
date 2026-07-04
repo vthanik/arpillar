@@ -26,3 +26,13 @@
       ! Every element of `objects` must be a <object>.
       x Element 1 is not.
 
+# data_item@levels validates its entry shape
+
+    Code
+      data_item(name = "SEX", levels = list(list(display = "x")))
+    Condition
+      Error in `class_validate()`:
+      ! Invalid `levels` entry on a <data_item>.
+      x Every entry must be a list carrying a non-empty value string.
+      i Shape: list(value =, display =, include =, expected =).
+

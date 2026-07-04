@@ -96,3 +96,21 @@ test_that("a fully nested report builds without error", {
     )
   )
 })
+
+test_that("data_item@levels validates its entry shape", {
+  # A well-formed entry set constructs.
+  it <- data_item(
+    name = "SEX",
+    levels = list(list(value = "M", display = "Male", include = TRUE))
+  )
+  expect_length(it@levels, 1L)
+  # A value-less entry aborts with the classed input error.
+  expect_error(
+    data_item(name = "SEX", levels = list(list(display = "x"))),
+    class = "arpillar_error_input"
+  )
+  expect_snapshot(
+    error = TRUE,
+    data_item(name = "SEX", levels = list(list(display = "x")))
+  )
+})

@@ -748,3 +748,110 @@ test_that("band strings keep the deterministic page tokens", {
   band <- arpillar:::.band_opt(obj, "pagehead")
   expect_identical(band$right, "Page {page} of {npages}")
 })
+
+# ---- data_item@levels (order / include / display-as / expected) -------------
+
+test_that("empty levels metadata is the identity (golden-stable)", {
+  obs <- c("F", "M")
+  expect_identical(
+    arpillar:::.resolve_levels(obs, list()),
+    list(values = obs, display = obs)
+  )
+})
+
+test_that(".resolve_levels orders, excludes, recodes, and adds expected rows", {
+  meta <- list(
+    list(value = "M", display = "Male"),
+    list(value = "U", expected = TRUE),
+    list(value = "F", include = FALSE)
+  )
+  lv <- arpillar:::.resolve_levels(c("F", "M"), meta)
+  # M leads (declared order), F is excluded, U renders though unobserved.
+  expect_identical(lv$values, c("M", "U"))
+  expect_identical(lv$display, c("Male", "U"))
+
+  # A declared-but-unobserved level WITHOUT expected never renders.
+  lv2 <- arpillar:::.resolve_levels(c("F", "M"), list(list(value = "X")))
+  expect_false("X" %in% lv2$values)
+  # Observed-but-undeclared levels follow the declared block in ARD order.
+  lv3 <- arpillar:::.resolve_levels(
+    c("F", "M", "OTHER"),
+    list(list(value = "M"))
+  )
+  expect_identical(lv3$values, c("M", "F", "OTHER"))
+})
+
+test_that("level exclusion never moves the other levels' percentages", {
+  dir <- withr::local_tempdir()
+  pq <- .write_adsl(dir)
+  con <- engine_open()
+  withr::defer(engine_close(con))
+  register_dataset(con, "ADSL", pq)
+
+  base_obj <- .demo_object()
+  ard <- build_ard(con, base_obj)
+  base <- render_display(ard, base_obj)
+  f_row <- base[trimws(base$label) == "F", ]
+
+  drop_m <- object(
+    id = "t1",
+    type = "summary",
+    dataset = "ADSL",
+    title = "Demographics",
+    roles = list(
+      role(slot = "treatment", items = list(data_item(name = "TRT01P"))),
+      role(
+        slot = "summarize",
+        items = list(
+          data_item(
+            name = "SEX",
+            role_type = "category",
+            levels = list(list(value = "M", include = FALSE))
+          )
+        )
+      )
+    )
+  )
+  d2 <- render_display(build_ard(con, drop_m), drop_m)
+  expect_false(any(trimws(d2$label) == "M"))
+  # F's cells are IDENTICAL: percent denominators are the arm population
+  # N, never the displayed-level sum.
+  f2 <- d2[trimws(d2$label) == "F", ]
+  expect_identical(f2$A, f_row$A)
+  expect_identical(f2$B, f_row$B)
+})
+
+test_that("an expected level renders as a zero row on real cells", {
+  dir <- withr::local_tempdir()
+  pq <- .write_adsl(dir)
+  con <- engine_open()
+  withr::defer(engine_close(con))
+  register_dataset(con, "ADSL", pq)
+
+  obj <- object(
+    id = "t1",
+    type = "summary",
+    dataset = "ADSL",
+    roles = list(
+      role(slot = "treatment", items = list(data_item(name = "TRT01P"))),
+      role(
+        slot = "summarize",
+        items = list(
+          data_item(
+            name = "SEX",
+            role_type = "category",
+            levels = list(
+              list(value = "F"),
+              list(value = "M"),
+              list(value = "UNDIFFERENTIATED", expected = TRUE)
+            )
+          )
+        )
+      )
+    )
+  )
+  d <- render_display(build_ard(con, obj), obj)
+  u <- d[trimws(d$label) == "UNDIFFERENTIATED", ]
+  expect_identical(nrow(u), 1L)
+  expect_match(u$A, "^0")
+})

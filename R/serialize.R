@@ -72,7 +72,8 @@
     name = x@name,
     label = x@label,
     role_type = x@role_type,
-    format = .encode_value(x@format)
+    format = .encode_value(x@format),
+    levels = .encode_value(x@levels)
   )
 }
 
@@ -126,7 +127,10 @@
     name = x$name,
     label = x$label %||% "",
     role_type = x$role_type %||% "category",
-    format = .as_list(.decode_value(x$format))
+    format = .as_list(.decode_value(x$format)),
+    # Additive field: a v1 document without it decodes to the empty list
+    # (the pre-levels behavior) -- no schema bump or migrator step needed.
+    levels = .as_list(.decode_value(x$levels))
   )
 }
 

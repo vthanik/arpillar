@@ -184,20 +184,23 @@ render_display <- function(ard, object) {
   do.call(rbind, c(list(header), rows, list(stringsAsFactors = FALSE)))
 }
 
-#' A category block: "Sex, n (%)" header + one "n (pct)" row per level.
+#' A category block: "Sex, n (%)" header + one "n (pct)" row per level,
+#' shaped by the item's `@levels` metadata (order / include / display-as /
+#' expected zero rows). With no metadata this is the historic ARD
+#' appearance order, verbatim -- byte-identical to the pre-levels engine.
 #' @noRd
 .category_block <- function(d, it, arms) {
   vd <- d[d$variable == it@name, ]
-  levels <- .level_order(vd)
-  rows <- lapply(levels, function(lv) {
+  lv <- .resolve_levels(.level_order(vd), it@levels)
+  rows <- lapply(seq_along(lv$values), function(j) {
     cells <- vapply(
       arms,
       function(a) {
-        .fmt_count_cell(vd, a, lv)
+        .fmt_count_cell(vd, a, lv$values[[j]])
       },
       character(1)
     )
-    .row(paste0("  ", lv), cells, arms)
+    .row(paste0("  ", lv$display[[j]]), cells, arms)
   })
   header <- .row(
     paste0(.item_label(it), ", n (%)"),
@@ -205,6 +208,41 @@ render_display <- function(ard, object) {
     arms
   )
   do.call(rbind, c(list(header), rows, list(stringsAsFactors = FALSE)))
+}
+
+#' Apply `data_item@levels` metadata to the observed level set: the
+#' declared entries lead in metadata order (dropping `include = FALSE`
+#' ones, and keeping an unobserved entry only when `expected = TRUE` -- it
+#' renders as a zero row); observed-but-undeclared levels follow in their
+#' ARD appearance order. Returns parallel `values` (the data literals the
+#' cell lookup keys on) and `display` (the paper labels, `display` recode
+#' or the literal).
+#' @noRd
+.resolve_levels <- function(observed, meta) {
+  if (length(meta) == 0L) {
+    return(list(values = observed, display = observed))
+  }
+  vals <- vapply(meta, function(m) as.character(m$value), character(1))
+  keep <- !vapply(meta, function(m) isFALSE(m$include), logical(1))
+  expected <- vapply(meta, function(m) isTRUE(m$expected), logical(1))
+  declared <- vals[keep & (vals %in% observed | expected)]
+  extra <- setdiff(observed, vals)
+  values <- c(declared, extra)
+  display <- vapply(
+    values,
+    function(v) {
+      i <- match(v, vals)
+      if (!is.na(i)) {
+        dsp <- meta[[i]]$display
+        if (!is.null(dsp) && length(dsp) == 1L && !is.na(dsp) && nzchar(dsp)) {
+          return(as.character(dsp))
+        }
+      }
+      v
+    },
+    character(1)
+  )
+  list(values = values, display = unname(display))
 }
 
 # ---- occurrence display (SOC>PT AE incidence) ------------------------------

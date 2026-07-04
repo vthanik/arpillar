@@ -143,3 +143,63 @@ test_that("report_from_json rejects a non-scalar input", {
     class = "arpillar_error_input"
   )
 })
+
+test_that("data_item@levels round-trips through JSON verbatim", {
+  lv <- list(
+    list(value = "M", display = "Male"),
+    list(value = "U", expected = TRUE),
+    list(value = "F", include = FALSE)
+  )
+  rep <- report(
+    id = "r1",
+    name = "R",
+    pages = list(page(
+      id = "p1",
+      name = "P",
+      objects = list(object(
+        id = "o1",
+        type = "summary",
+        dataset = "ADSL",
+        roles = list(role(
+          slot = "summarize",
+          items = list(data_item(name = "SEX", levels = lv))
+        ))
+      ))
+    ))
+  )
+  back <- report_from_json(report_to_json(rep))
+  expect_identical(
+    back@pages[[1]]@objects[[1]]@roles[[1]]@items[[1]]@levels,
+    lv
+  )
+})
+
+test_that("a pre-levels (v1) document decodes to the empty levels list", {
+  rep <- report(
+    id = "r1",
+    name = "R",
+    pages = list(page(
+      id = "p1",
+      name = "P",
+      objects = list(object(
+        id = "o1",
+        type = "summary",
+        dataset = "ADSL",
+        roles = list(role(
+          slot = "summarize",
+          items = list(data_item(name = "SEX"))
+        ))
+      ))
+    ))
+  )
+  j <- report_to_json(rep)
+  # Simulate a v1 writer: strip the levels field entirely.
+  doc <- jsonlite::fromJSON(j, simplifyVector = FALSE)
+  doc$pages[[1]]$objects[[1]]$roles[[1]]$items[[1]]$levels <- NULL
+  j1 <- jsonlite::toJSON(doc, auto_unbox = TRUE, null = "null")
+  back <- report_from_json(j1)
+  expect_identical(
+    back@pages[[1]]@objects[[1]]@roles[[1]]@items[[1]]@levels,
+    list()
+  )
+})

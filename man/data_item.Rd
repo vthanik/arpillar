@@ -8,7 +8,8 @@ data_item(
   name = character(0),
   label = "",
   role_type = "category",
-  format = list()
+  format = list(),
+  levels = list()
 )
 }
 \arguments{
@@ -25,6 +26,15 @@ the item (a Treatment-arm slot will not offer a \code{"measure"}).}
 \item{format}{\emph{Rendering hints.} \verb{<list>: default list()}. Free-form named
 list; may hold named atomic vectors (e.g. \code{c(mean = 1, sd = 2)}) whose
 names survive JSON round-trip via the shared value codec.}
+
+\item{levels}{\emph{Category level metadata.} \verb{<list>: default list()}. Zero or
+more per-level records \code{list(value =, display =, include =, expected =)};
+list order is the display order. \code{value} \verb{<character(1)>} is required;
+\code{display} \verb{<character(1) | NULL>} relabels the level on paper;
+\code{include = FALSE} drops the level from the display; \code{expected = TRUE}
+renders it as a zero row even when the data never observes it. An empty
+list means engine order, every observed level, verbatim labels -- the
+pre-levels behavior, byte-identical.}
 }
 \value{
 \emph{\code{data_item} S7 object.}
