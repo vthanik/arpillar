@@ -204,7 +204,10 @@
     c("content", "window", "fixed")
   ),
   .OPT("pagehead", "Running header", "band", NULL),
-  .OPT("pagefoot", "Running footer", "band", NULL)
+  .OPT("pagefoot", "Running footer", "band", NULL),
+  # list of list(label =, cols =) records; unset = the default single
+  # "Treatment Group" band over every arm column.
+  .OPT("spans", "Spanning header", "spans", NULL)
 )
 
 # ---- generators / generator -------------------------------------------------

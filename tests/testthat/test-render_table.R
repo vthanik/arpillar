@@ -973,3 +973,62 @@ test_that("total = TRUE pools the occurrence denominator too", {
   nausea <- disp[trimws(disp$label) == "Nausea", ]
   expect_match(nausea$Total, "^3")
 })
+
+# ---- spanning headers (options$spans) ---------------------------------------
+
+test_that(".spans_opt normalizes bands and drops junk forgivingly", {
+  obj <- S7::set_props(
+    .demo_object(),
+    options = list(
+      spans = list(
+        list(label = "Active", cols = c("B", "NOPE")),
+        list(label = "", cols = "A"), # blank label -> dropped
+        list(label = "Empty", cols = "ZZZ"), # no known cols -> dropped
+        "not-a-list"
+      )
+    )
+  )
+  sp <- arpillar:::.spans_opt(obj, arms = c("A", "B"))
+  expect_length(sp, 1L)
+  expect_identical(sp[[1]], list(label = "Active", cols = "B"))
+  # Nothing valid -> NULL -> the caller falls back to the default band.
+  none <- S7::set_props(
+    .demo_object(),
+    options = list(spans = list(list(label = "", cols = character(0))))
+  )
+  expect_null(arpillar:::.spans_opt(none, arms = c("A", "B")))
+})
+
+test_that("no spans renders the historic Treatment Group band (golden-stable)", {
+  dir <- withr::local_tempdir()
+  pq <- .write_adsl(dir)
+  con <- engine_open()
+  withr::defer(engine_close(con))
+  register_dataset(con, "ADSL", pq)
+
+  obj <- .demo_object()
+  spec <- render_spec(build_ard(con, obj), obj)
+  f <- file.path(dir, "default_band.rtf")
+  tabular::emit(spec, f, format = "rtf")
+  txt <- paste(readLines(f, warn = FALSE), collapse = "\n")
+  expect_match(txt, "Treatment Group", fixed = TRUE)
+})
+
+test_that("options$spans replaces the default band in the emitted RTF", {
+  dir <- withr::local_tempdir()
+  pq <- .write_adsl(dir)
+  con <- engine_open()
+  withr::defer(engine_close(con))
+  register_dataset(con, "ADSL", pq)
+
+  obj <- S7::set_props(
+    .demo_object(),
+    options = list(spans = list(list(label = "Study Arms", cols = c("A", "B"))))
+  )
+  spec <- render_spec(build_ard(con, obj), obj)
+  f <- file.path(dir, "custom_band.rtf")
+  tabular::emit(spec, f, format = "rtf")
+  txt <- paste(readLines(f, warn = FALSE), collapse = "\n")
+  expect_match(txt, "Study Arms", fixed = TRUE)
+  expect_no_match(txt, "Treatment Group", fixed = TRUE)
+})

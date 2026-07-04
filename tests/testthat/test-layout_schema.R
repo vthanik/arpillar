@@ -21,12 +21,23 @@ test_that("layout_schema returns the option-schema frame shape", {
       "font_size",
       "width_mode",
       "pagehead",
-      "pagefoot"
+      "pagefoot",
+      "spans"
     )
   )
   expect_in(
     ls$kind,
-    c("int", "choice", "flag", "text", "levels", "numvec", "lines", "band")
+    c(
+      "int",
+      "choice",
+      "flag",
+      "text",
+      "levels",
+      "numvec",
+      "lines",
+      "band",
+      "spans"
+    )
   )
 })
 

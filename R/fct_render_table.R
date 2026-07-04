@@ -737,7 +737,7 @@ render_spec <- function(ard, object) {
     arms,
     .header_n_labels(as.data.frame(ard), object, arms)
   )
-  spec <- tabular::headers(spec, "Treatment Group" = arms)
+  spec <- .apply_spans(spec, object, arms)
   .pin_col_widths(spec, .printable_width_in(object))
 }
 
@@ -1013,6 +1013,46 @@ render_rtf <- function(ard, object, path) {
     },
     numeric(1)
   )
+}
+
+#' Attach the column header band(s): the user's `options$spans` bands when
+#' any are valid, else the historic single "Treatment Group" band over
+#' every arm. A span names a band `label` and the arm `cols` it covers;
+#' unknown columns are dropped forgivingly (a display option never aborts
+#' a render), an uncovered arm simply renders bandless.
+#' @noRd
+.apply_spans <- function(spec, object, arms) {
+  spans <- .spans_opt(object, arms)
+  if (is.null(spans)) {
+    return(tabular::headers(spec, "Treatment Group" = arms))
+  }
+  args <- lapply(spans, `[[`, "cols")
+  names(args) <- vapply(spans, `[[`, "", "label")
+  do.call(tabular::headers, c(list(spec), args))
+}
+
+#' Normalized `options$spans`: a list of `list(label, cols)` records with
+#' blank labels, empty column sets, and unknown columns dropped. NULL when
+#' nothing valid remains (the caller falls back to the default band).
+#' @noRd
+.spans_opt <- function(object, arms) {
+  sp <- object@options$spans
+  if (!is.list(sp) || length(sp) == 0L) {
+    return(NULL)
+  }
+  out <- lapply(sp, function(s) {
+    if (!is.list(s)) {
+      return(NULL)
+    }
+    lab <- as.character(s$label %||% "")[[1L]]
+    cols <- intersect(as.character(unlist(s$cols)), arms)
+    if (is.na(lab) || !nzchar(lab) || length(cols) == 0L) {
+      return(NULL)
+    }
+    list(label = lab, cols = cols)
+  })
+  out <- Filter(Negate(is.null), out)
+  if (length(out) == 0L) NULL else out
 }
 
 #' The treatment/group item's `@levels` metadata (arm order / include /

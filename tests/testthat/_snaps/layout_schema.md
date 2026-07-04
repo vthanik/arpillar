@@ -16,4 +16,5 @@
       9   width_mode             Width mode choice
       10    pagehead         Running header   band
       11    pagefoot         Running footer   band
+      12       spans        Spanning header  spans
 
