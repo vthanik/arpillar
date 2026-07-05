@@ -50,8 +50,11 @@ test_that("render_display gives a wide frame: a stub plus one column per arm", {
   disp <- render_display(build_ard(con, obj), obj)
 
   expect_s3_class(disp, "data.frame")
-  # Column contract: a "label" stub, then one column per arm in arm order.
-  expect_equal(names(disp), c("label", "A", "B"))
+  # Column contract: `group` + `stat_label` stubs, then one column per
+  # arm in arm order. tabular::col_spec(usage = "group") on `group`
+  # emits the header row + indent + blank spacer at render time; the
+  # frame carries no synthetic header rows and no blank spacer rows.
+  expect_equal(names(disp), c("group", "stat_label", "A", "B"))
 })
 
 test_that("the Age Mean (SD) cell is correctly formatted per arm", {
@@ -66,14 +69,15 @@ test_that("the Age Mean (SD) cell is correctly formatted per arm", {
   obj <- .demo_object()
   disp <- render_display(build_ard(con, obj), obj)
 
-  # The Age header row, then its Mean (SD) row.
-  expect_true("Age (years)" %in% trimws(disp$label))
-  mean_row <- disp[trimws(disp$label) == "Mean (SD)", ]
+  # Age is present as a group tag on the stat leaves; the Mean (SD) leaf
+  # lives in `stat_label` (no leading space -- tabular handles indent).
+  expect_true("Age (years)" %in% disp$group)
+  mean_row <- disp[disp$stat_label == "Mean (SD)", ]
   expect_equal(mean_row$A, "43.0 (12.53)")
   expect_equal(mean_row$B, "46.0 (11.92)")
 
   # n (the count of non-missing) for arm A is 3 (S03 AGE is NA).
-  n_row <- disp[trimws(disp$label) == "n", ]
+  n_row <- disp[disp$stat_label == "n", ]
   expect_equal(n_row$A, "3")
 })
 
@@ -89,15 +93,15 @@ test_that("Sex n (%) cells use the POPULATION-N percent base under missingness",
   obj <- .demo_object()
   disp <- render_display(build_ard(con, obj), obj)
 
-  # The Sex header row carries the ", n (%)" suffix.
-  expect_true("Sex, n (%)" %in% disp$label)
+  # The Sex block is tagged with the ", n (%)" suffix on `group`.
+  expect_true("Sex, n (%)" %in% disp$group)
 
-  m_row <- disp[trimws(disp$label) == "M", ]
+  m_row <- disp[disp$stat_label == "M", ]
   expect_equal(m_row$A, "2 (50.0)")
   # Cross-check the wrong (non-missing) base 2/3 = 66.7 is NOT produced.
   expect_false(identical(m_row$A, "2 (66.7)"))
 
-  f_row <- disp[trimws(disp$label) == "F", ]
+  f_row <- disp[disp$stat_label == "F", ]
   expect_equal(f_row$A, "1 (25.0)")
 })
 
@@ -111,16 +115,16 @@ test_that("summarize ORDER (AGE before SEX) is preserved in the display rows", {
   obj <- .demo_object()
   disp <- render_display(build_ard(con, obj), obj)
 
-  age_hdr <- which(disp$label == "Age (years)")
-  sex_hdr <- which(disp$label == "Sex, n (%)")
-  expect_length(age_hdr, 1L)
-  expect_length(sex_hdr, 1L)
-  # The Age block (and all its stat rows) precede the Sex block.
-  expect_lt(age_hdr, sex_hdr)
-  # The categorical levels sit under the Sex header, in appearance order F, M.
-  f_row <- which(trimws(disp$label) == "F")
-  m_row <- which(trimws(disp$label) == "M")
-  expect_gt(f_row, sex_hdr)
+  # Rows tagged with the Age group precede rows tagged with the Sex group.
+  age_rows <- which(disp$group == "Age (years)")
+  sex_rows <- which(disp$group == "Sex, n (%)")
+  expect_gt(length(age_rows), 0L)
+  expect_gt(length(sex_rows), 0L)
+  expect_lt(max(age_rows), min(sex_rows))
+  # The categorical levels sit under the Sex group, in appearance order F, M.
+  f_row <- which(disp$stat_label == "F")
+  m_row <- which(disp$stat_label == "M")
+  expect_gt(f_row, max(age_rows))
   expect_lt(f_row, m_row)
 })
 
@@ -136,7 +140,7 @@ test_that("options$decimals raises the base precision d", {
   obj <- S7::set_props(obj, options = list(decimals = 2L))
   disp <- render_display(build_ard(con, obj), obj)
 
-  mean_row <- disp[trimws(disp$label) == "Mean (SD)", ]
+  mean_row <- disp[disp$stat_label == "Mean (SD)", ]
   expect_equal(mean_row$A, "43.00 (12.530)")
 })
 
@@ -527,9 +531,13 @@ test_that("the tabular grid keeps exposing resolved numeric widths (upgrade trip
 
   # .pin_col_widths() reads `cols[[nm]]@width` as resolved inches; if a
   # tabular upgrade moves this surface, fail HERE, not as a wrap in Word.
+  # The `group` stub carries usage = "group" (rendered as a header row,
+  # not a visible cell column), so its width is intentionally "auto".
+  # Only visible columns need a numeric width to pin.
   expect_gte(length(cols), 3L)
+  visible <- Filter(function(cs) !identical(cs@usage, "group"), cols)
   expect_true(all(vapply(
-    cols,
+    visible,
     function(cs) is.numeric(cs@width) && !is.na(cs@width) && cs@width > 0,
     logical(1)
   )))
@@ -548,13 +556,13 @@ test_that("options$stats filters and orders the measure statistic rows", {
   obj <- S7::set_props(obj, options = list(stats = c("Median", "n")))
   disp <- render_display(build_ard(con, obj), obj)
 
-  age_rows <- trimws(disp$label[seq(
-    which(disp$label == "Age (years)") + 1L,
-    which(disp$label == "Sex, n (%)") - 1L
-  )])
-  # Exactly the selected rows, in the OPTION's order (Median before n),
-  # plus the trailing group_skip spacer row (blank, default ON).
-  expect_identical(age_rows, c("Median", "n", ""))
+  # Every Age-block row's `stat_label`, in emitted order. Group headers
+  # and the between-block blank are now emitted by tabular at render
+  # time (not carried in the display frame), so no header / spacer
+  # entries appear here.
+  age_rows <- disp$stat_label[disp$group == "Age (years)"]
+  # Exactly the selected rows, in the OPTION's order (Median before n).
+  expect_identical(age_rows, c("Median", "n"))
 })
 
 test_that("an unknown stats label is ignored, never an error", {
@@ -567,18 +575,15 @@ test_that("an unknown stats label is ignored, never an error", {
   obj <- .demo_object()
   obj <- S7::set_props(obj, options = list(stats = c("Median", "Mode")))
   disp <- render_display(build_ard(con, obj), obj)
-  age_rows <- trimws(disp$label[seq(
-    which(disp$label == "Age (years)") + 1L,
-    which(disp$label == "Sex, n (%)") - 1L
-  )])
-  expect_identical(age_rows, c("Median", ""))
+  age_rows <- disp$stat_label[disp$group == "Age (years)"]
+  expect_identical(age_rows, "Median")
 
   # All-unknown (or empty) falls back to the full default block.
   none <- S7::set_props(obj, options = list(stats = "Mode"))
   disp2 <- render_display(build_ard(con, none), none)
   expect_true(all(
     c("n", "Mean (SD)", "Median", "Q1, Q3", "Min, Max") %in%
-      trimws(disp2$label)
+      disp2$stat_label
   ))
 })
 
@@ -851,7 +856,7 @@ test_that("an expected level renders as a zero row on real cells", {
     )
   )
   d <- render_display(build_ard(con, obj), obj)
-  u <- d[trimws(d$label) == "UNDIFFERENTIATED", ]
+  u <- d[d$stat_label == "UNDIFFERENTIATED", ]
   expect_identical(nrow(u), 1L)
   expect_match(u$A, "^0")
 })
@@ -893,10 +898,10 @@ test_that("treatment @levels reorders and recodes arms; Total pins last", {
   ard <- build_ard(con, obj)
   disp <- render_display(ard, obj)
   # Declared order (B before A), pooled Total pinned last.
-  expect_identical(names(disp), c("label", "B", "A", "Total"))
+  expect_identical(names(disp), c("group", "stat_label", "B", "A", "Total"))
   # Pooled Total n for AGE = 7 (S03 is NA in the fixture) -- pooling
   # respects missingness.
-  n_row <- disp[trimws(disp$label) == "n", ]
+  n_row <- disp[disp$stat_label == "n", ]
   expect_identical(n_row$Total, "7")
 
   labs <- arpillar:::.header_n_labels(
@@ -968,9 +973,11 @@ test_that("total = TRUE pools the occurrence denominator too", {
     )
   )
   disp <- render_display(build_ard(con, obj), obj)
+  # Occurrence keeps the legacy single-`label` stub shape (SOC header rows
+  # carry their own n(pct) that a synthesised group-header could not).
   expect_identical(names(disp), c("label", "A", "B", "Total"))
   # Nausea: S01 + S02 + S04 = 3 subjects of 6 -> "3 (50.0)" pooled.
-  nausea <- disp[trimws(disp$label) == "Nausea", ]
+  nausea <- disp[disp$label == "Nausea", ]
   expect_match(nausea$Total, "^3")
 })
 
@@ -1084,10 +1091,13 @@ test_that("page_by stacks one wide block per level with a .page column", {
   expect_true(".page" %in% names(disp))
   expect_setequal(unique(disp$.page), c("F", "M"))
   # Same column set on every page (arms computed on the FULL ARD).
-  expect_identical(setdiff(names(disp), c("label", ".page")), c("A", "B"))
+  expect_identical(
+    setdiff(names(disp), c("group", "stat_label", ".page")),
+    c("A", "B")
+  )
 })
 
-test_that("the page-by RTF carries right-aligned banners and per-page Ns", {
+test_that("the page-by RTF carries left-aligned banners and per-page Ns", {
   dir <- withr::local_tempdir()
   pq <- .pageby_adsl(dir)
   con <- engine_open()
@@ -1107,9 +1117,11 @@ test_that("the page-by RTF carries right-aligned banners and per-page Ns", {
   txt <- paste(readLines(f1, warn = FALSE), collapse = "\n")
   expect_match(txt, "Sex: F", fixed = TRUE)
   expect_match(txt, "Sex: M", fixed = TRUE)
-  # The banner is RIGHT-aligned (global-requirements variance, user
-  # decision 2026-07-04) -- \qr on the banner paragraph.
-  expect_match(txt, "\\qr {\\b Sex:", fixed = TRUE)
+  # The banner is LEFT-aligned in RTF (user decision 2026-07-05,
+  # supersedes the 2026-07-04 right-align variance): \ql on the banner
+  # paragraph. HTML/canvas centers via CSS; both come from the same
+  # arpillar path leaving alignment NA and letting each backend default.
+  expect_match(txt, "\\ql {\\b Sex:", fixed = TRUE)
   # Per-page arm header Ns.
   expect_match(txt, "(N=", fixed = TRUE)
 
@@ -1166,7 +1178,9 @@ test_that("paging by a summarized variable drops its row block, not the render",
   )
   disp <- render_display(build_ard(con, obj), obj)
   expect_true(".page" %in% names(disp))
-  expect_false(any(grepl("^SEX", trimws(disp$label))))
+  # SEX is the page-by variable and must not be emitted as a row block.
+  expect_false(any(grepl("^SEX", disp$group)))
+  expect_false(any(disp$stat_label %in% c("F", "M")))
 
   # Paging by the ONLY summarize variable is a clear classed error.
   lone <- object(

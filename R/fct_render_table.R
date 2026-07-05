@@ -17,16 +17,26 @@
 #
 # Display-frame column contract (pinned here; downstream shapers key on these
 # literal names -- hardening report section 5, line 120):
-#   * "label"  -- the stub column: the row label, leading spaces for indent.
+#   * "group"      -- the variable's group label ("Age", "Sex, n (%)", ...).
+#                     Repeated on every row of the same block. Rendered as
+#                     the tabular::col_spec(usage = "group",
+#                     group_display = "header_row") header row above each
+#                     block, so backends get real group semantics (auto
+#                     indent + auto blank-line between groups) instead of
+#                     hardcoded padding + spacer rows.
+#   * "stat_label" -- the visible stub column: the leaf label
+#                     ("n", "Mean (SD)", "F", "WHITE", ...). No leading
+#                     spaces; tabular indents leaves via group_display.
 #   * one column per treatment arm, named by the arm LEVEL literal ("A", "B",
 #     ...) in the arms' ARD appearance order.
 # Row contract (order preserved from the summarize role):
-#   * a measure contributes a variable-name header row ("Age (years)") followed
-#     by its statistic rows ("  Mean (SD)", "  Median", "  Min, Max"); the cell
-#     is the formatted, arm-specific value.
-#   * a category contributes a variable-name header row ("Sex, n (%)") followed
-#     by one row per level in the level's ARD appearance order ("  F", "  M");
-#     the cell is "n (pct)".
+#   * a measure contributes its statistic rows ("Mean (SD)", "Median",
+#     "Min, Max"), each with group = item label ("Age"). Tabular renders
+#     "Age" as the group header row above them.
+#   * a category contributes one row per level in the level's ARD appearance
+#     order ("F", "M"), each with group = "<item label>, n (%)".
+#   * an occurrence PT row carries its enclosing SOC as `group`; a flat
+#     (PT-only) occurrence uses the item label as the single group.
 #
 # There is NO Total column at this stage. Total is a later concern (summary
 # relabels cards' pooled arm, crosstab synthesizes it -- hardening report
@@ -147,15 +157,16 @@ render_display <- function(ard, object) {
   decimals <- .decimals_opt(object)
   stats <- .stats_opt(object)
 
-  # Build the row blocks in summarize order, then rbind into one frame --
-  # with a blank spacer row between blocks unless options$group_skip is
-  # FALSE (default ON, 2026-07-04: the canonical TLF look separates
-  # variable blocks).
+  # Build the row blocks in summarize order, then rbind into one frame.
+  # Each block emits (group, stat_label, <arm cells>) rows; tabular's
+  # col_spec(usage = "group", group_display = "header_row", group_skip =)
+  # on the `group` column at `.apply_cols()` time handles the group
+  # header rows AND the blank spacer between blocks -- so we neither
+  # emit a synthetic header row nor interleave blanks here.
   build_wide <- function(dd) {
     blocks <- lapply(items, function(it) {
       .display_block(dd, it, arms, decimals, stats)
     })
-    blocks <- .skip_blocks(blocks, arms, .group_skip_opt(object))
     out <- do.call(rbind, c(blocks, list(stringsAsFactors = FALSE)))
     rownames(out) <- NULL
     out
@@ -225,11 +236,14 @@ render_display <- function(ard, object) {
   .category_block(d, it, arms)
 }
 
-#' A measure block: "Age (years)" header + the `options$stats`-selected
-#' statistic rows (default Mean (SD) / Median / Q1,Q3 / Min,Max).
+#' A measure block: `options$stats`-selected statistic rows (default
+#' Mean (SD) / Median / Q1,Q3 / Min,Max), each tagged with the item's
+#' label as `group` so tabular emits "Age" as the group-header row and
+#' indents the stat leaves under it.
 #' @noRd
 .measure_block <- function(d, it, arms, decimals, stats = .MEASURE_ROWS) {
   vd <- d[d$variable == it@name, ]
+  group_lab <- .item_label(it)
   rows <- lapply(stats, function(spec) {
     cells <- vapply(
       arms,
@@ -238,20 +252,21 @@ render_display <- function(ard, object) {
       },
       character(1)
     )
-    .row(paste0("  ", spec$label), cells, arms)
+    .row(group_lab, spec$label, cells, arms)
   })
-  header <- .row(.item_label(it), rep("", length(arms)), arms)
-  do.call(rbind, c(list(header), rows, list(stringsAsFactors = FALSE)))
+  do.call(rbind, c(rows, list(stringsAsFactors = FALSE)))
 }
 
-#' A category block: "Sex, n (%)" header + one "n (pct)" row per level,
-#' shaped by the item's `@levels` metadata (order / include / display-as /
-#' expected zero rows). With no metadata this is the historic ARD
-#' appearance order, verbatim -- byte-identical to the pre-levels engine.
+#' A category block: one "n (pct)" row per level, tagged with
+#' "<item label>, n (%)" as `group` so tabular emits that as the group
+#' header and indents the level leaves. Shaped by the item's `@levels`
+#' metadata (order / include / display-as / expected zero rows); with no
+#' metadata this is the historic ARD appearance order.
 #' @noRd
 .category_block <- function(d, it, arms) {
   vd <- d[d$variable == it@name, ]
   lv <- .resolve_levels(.level_order(vd), it@levels)
+  group_lab <- paste0(.item_label(it), ", n (%)")
   rows <- lapply(seq_along(lv$values), function(j) {
     cells <- vapply(
       arms,
@@ -260,14 +275,9 @@ render_display <- function(ard, object) {
       },
       character(1)
     )
-    .row(paste0("  ", lv$display[[j]]), cells, arms)
+    .row(group_lab, lv$display[[j]], cells, arms)
   })
-  header <- .row(
-    paste0(.item_label(it), ", n (%)"),
-    rep("", length(arms)),
-    arms
-  )
-  do.call(rbind, c(list(header), rows, list(stringsAsFactors = FALSE)))
+  do.call(rbind, c(rows, list(stringsAsFactors = FALSE)))
 }
 
 #' Apply `data_item@levels` metadata to the observed level set: the
@@ -341,14 +351,16 @@ render_display <- function(ard, object) {
   )
 }
 
-#' A 1-level (PT-only) occurrence block: every row at the same depth.
+#' A 1-level (PT-only) occurrence block: every row at the same depth,
+#' single `label` stub column (SOC parent absent, so tabular's group_display
+#' has nothing to key on -- keep the legacy flat frame shape here).
 #' @noRd
 .occ_flat_block <- function(d, pt_var, arms, sort_mode) {
   vd <- d[d$variable == pt_var, ]
   levels <- .occ_ordered_levels(vd, arms, sort_mode)
   rows <- lapply(levels, function(lv) {
     cells <- vapply(arms, function(a) .fmt_count_cell(vd, a, lv), character(1))
-    .row(lv, cells, arms)
+    .row_flat(lv, cells, arms)
   })
   do.call(rbind, c(rows, list(stringsAsFactors = FALSE)))
 }
@@ -377,7 +389,7 @@ render_display <- function(ard, object) {
       function(a) .fmt_count_cell(soc_d, a, soc),
       character(1)
     )
-    header <- .row(soc, soc_cells, arms)
+    header <- .row_flat(soc, soc_cells, arms)
 
     pts <- parent$pt[parent$soc == soc]
     soc_pt_d <- pt_d[.occ_level_in(pt_d, pts) & .occ_group2_is(pt_d, soc), ]
@@ -388,7 +400,7 @@ render_display <- function(ard, object) {
         function(a) .fmt_count_cell(soc_pt_d, a, pt),
         character(1)
       )
-      .row(paste0("  ", pt), cells, arms)
+      .row_flat(paste0("  ", pt), cells, arms)
     })
     do.call(rbind, c(list(header), pt_rows, list(stringsAsFactors = FALSE)))
   })
@@ -638,12 +650,33 @@ render_display <- function(ard, object) {
 
 # ---- small builders -------------------------------------------------------
 
-#' A one-row display data.frame: the stub label plus one cell per arm.
+#' A one-row display data.frame: `group` + `stat_label` stub columns plus
+#' one cell per arm. Used by the SUMMARY path (measure + category blocks);
+#' the OCCURRENCE path keeps the legacy single-column `.row_flat()` shape
+#' so its SOC header row can carry the SOC-total incidence counts (which
+#' the synthesised `group_display = "header_row"` header cannot).
 #'
 #' Arm columns are named by the arm level literal so the wide frame's column
 #' names ARE the arm levels (the pinned display-frame contract).
 #' @noRd
-.row <- function(label, cells, arms) {
+.row <- function(group, stat, cells, arms) {
+  out <- data.frame(
+    group = group,
+    stat_label = stat,
+    stringsAsFactors = FALSE
+  )
+  for (i in seq_along(arms)) {
+    out[[arms[[i]]]] <- cells[[i]]
+  }
+  out
+}
+
+#' The legacy single-column `.row()`: one `label` stub column plus one
+#' cell per arm. Kept for the OCCURRENCE path where the SOC header row
+#' carries its own incidence counts (a leaf-only frame plus a group-only
+#' synthesised header would lose those). Not used by the summary path.
+#' @noRd
+.row_flat <- function(label, cells, arms) {
   out <- data.frame(label = label, stringsAsFactors = FALSE)
   for (i in seq_along(arms)) {
     out[[arms[[i]]]] <- cells[[i]]
@@ -651,16 +684,17 @@ render_display <- function(ard, object) {
   out
 }
 
-#' Interleave a blank spacer row between display blocks -- the
-#' `group_skip` layout option (default ON). The blank row is a real
-#' display row (empty stub, empty cells), so every backend renders it as
-#' vertical whitespace without any tabular grouping machinery.
+#' Interleave a blank spacer row between OCCURRENCE display blocks --
+#' the `group_skip` layout option (default ON) for occurrence tables
+#' only. Summary blocks get their between-block spacer from tabular's
+#' col_spec(group_skip = TRUE) at render time. Kept here for occurrence,
+#' whose single-`label`-column frame does not carry group semantics.
 #' @noRd
 .skip_blocks <- function(blocks, arms, on) {
   if (!isTRUE(on) || length(blocks) <= 1L) {
     return(blocks)
   }
-  blank <- .row("", rep("", length(arms)), arms)
+  blank <- .row_flat("", rep("", length(arms)), arms)
   out <- vector("list", 2L * length(blocks) - 1L)
   for (i in seq_along(blocks)) {
     out[[2L * i - 1L]] <- blocks[[i]]
@@ -816,7 +850,7 @@ render_display <- function(ard, object) {
 #' @export
 render_spec <- function(ard, object) {
   disp <- render_display(ard, object)
-  arms <- setdiff(names(disp), c("label", ".page"))
+  arms <- setdiff(names(disp), c("label", "group", "stat_label", ".page"))
   d <- as.data.frame(ard)
 
   spec <- tabular::tabular(
@@ -912,18 +946,43 @@ render_rtf <- function(ard, object, path) {
     }),
     arms
   )
-  # The stub column header: blank unless options$stub_label names one
-  # (2026-07-04 -- e.g. "Parameter" / "System Organ Class").
+  # The visible stub-column header: blank unless options$stub_label names
+  # one (2026-07-04 -- e.g. "Parameter" / "System Organ Class").
   stub_lab <- if (is.null(object)) {
     ""
   } else {
     as.character(object@options$stub_label %||% "")[[1L]]
   }
-  col_args <- c(
-    list(spec, label = tabular::col_spec(label = stub_lab)),
-    arm_specs
-  )
-  do.call(tabular::cols, col_args)
+  # Two stub shapes:
+  #   * SUMMARY path -- (`group`, `stat_label`). Configure `group` as a
+  #     tabular group column so backends emit the header row + indent +
+  #     between-block blank via group_display / group_skip -- no synthetic
+  #     header rows or spacer rows in the frame.
+  #   * OCCURRENCE path -- (`label`) only. The SOC header row already
+  #     carries its own n(pct) cells, which tabular's synthesised group
+  #     header cannot; keep the legacy single-column stub for that path.
+  frame_cols <- names(spec@data)
+  stub_specs <- if ("group" %in% frame_cols) {
+    # `col_spec(group_skip)` defaults to NA, which tabular resolves to TRUE
+    # under group_display = "header_row" -- so we only pass it explicitly
+    # when the user turned it OFF via options$group_skip = FALSE. Tabular's
+    # own default handles the ON case; no need to restate.
+    group_args <- list(
+      usage = "group",
+      group_display = "header_row",
+      label = ""
+    )
+    if (!is.null(object) && identical(object@options$group_skip, FALSE)) {
+      group_args$group_skip <- FALSE
+    }
+    list(
+      group = do.call(tabular::col_spec, group_args),
+      stat_label = tabular::col_spec(usage = "id", label = stub_lab)
+    )
+  } else {
+    list(label = tabular::col_spec(label = stub_lab))
+  }
+  do.call(tabular::cols, c(list(spec), stub_specs, arm_specs))
 }
 
 # ---- layout options (the .LAYOUT_SCHEMA consumers) --------------------------
@@ -1074,6 +1133,14 @@ render_rtf <- function(ard, object, path) {
   if (!is.null(pf)) {
     knobs$pagefoot <- pf
   }
+  # `page_by`: the subgroup banner sits between title and body, so
+  # tabular's default `title.below = 1` stacks with `subgroup.above = 1`
+  # -> two blank lines between the title block and the banner. Collapse
+  # `title.below` to 0; `subgroup.above = 1` still gives the single
+  # separator the SAP calls for. No effect when `page_by` is off.
+  if (!is.null(.page_by_opt(object))) {
+    knobs$spacing <- list(title = c(below = 0L))
+  }
   if (length(knobs) == 0L) {
     return(spec)
   }
@@ -1117,10 +1184,12 @@ render_rtf <- function(ard, object, path) {
 
 #' Partition the spec by the display frame's `.page` column when the
 #' object carries `page_by`: one table page per level, a hard break
-#' between levels, a banner line per page. Global-requirements variance
-#' (user decision 2026-07-04): the banner is RIGHT-aligned, not tabular's
-#' centered default. `page_n = "headers"` recomputes every arm's `(N=)`
-#' per page via `subgroup(big_n =)`.
+#' between levels, a banner line per page. Alignment is deliberately left
+#' NA so each backend's default wins: RTF (and every paged backend) reads
+#' NA as `"left"` (banner-anatomy default), and HTML falls back to the
+#' `.tabular-subgroup td` CSS rule (`text-align: center`). `page_n =
+#' "headers"` recomputes every arm's `(N=)` per page via
+#' `subgroup(big_n =)`.
 #' @noRd
 .apply_subgroup <- function(spec, object, d, disp) {
   pb <- .page_by_opt(object)
@@ -1138,14 +1207,18 @@ render_rtf <- function(ard, object, path) {
   big <- NULL
   mode <- .choice_opt(object, "page_n", c("off", "headers")) %||% "off"
   if (identical(mode, "headers")) {
-    big <- .page_big_ns(d, setdiff(names(disp), c("label", ".page")))
+    big <- .page_big_ns(d, setdiff(names(disp), c("label", "group", "stat_label", ".page")))
   }
-  spec <- tabular::subgroup(spec, by = ".page", label = label, big_n = big)
-  tabular::style(
-    spec,
-    halign = "right",
-    .at = tabular::cells_subgroup_labels()
-  )
+  # Route the user's `header_n` template to the per-subgroup (N=x) too.
+  # A leading "\n" separates the (N=x) cell from the arm-name row on the
+  # paged backends. When the user sets no template, omit the arg entirely
+  # so `tabular::subgroup()`'s own `big_n_fmt` default ("\n(N={n})") stands.
+  tpl <- .chr1_opt(object, "header_n")
+  sg_args <- list(spec, by = ".page", label = label, big_n = big)
+  if (!is.null(tpl)) {
+    sg_args$big_n_fmt <- paste0("\n", tpl)
+  }
+  do.call(tabular::subgroup, sg_args)
 }
 
 #' Per-page, per-arm population Ns for `subgroup(big_n =)` (long shape:
@@ -1283,7 +1356,17 @@ render_rtf <- function(ard, object, path) {
 #' @noRd
 .header_n_labels <- function(d, object, arms) {
   meta <- .arm_item_levels(object)
-  tpl <- .chr1_opt(object, "header_n")
+  # `header_n` is the pooled second-line Big N in the column header. When
+  # `page_by` is on, `.apply_subgroup()` puts a per-subgroup (N=x) row
+  # under each banner (the source of truth for that page); a pooled second
+  # line here would double up (and mislead: the pooled N is the MAX across
+  # subgroup levels, not either subgroup's own N). Skip the template read
+  # in that case -- the arm-recode labels still resolve from `meta`.
+  tpl <- if (is.null(.page_by_opt(object))) {
+    .chr1_opt(object, "header_n")
+  } else {
+    NULL
+  }
   if (length(meta) == 0L && is.null(tpl)) {
     return(NULL)
   }
@@ -1365,7 +1448,15 @@ render_rtf <- function(ard, object, path) {
       if (length(align) != 1L || is.na(align)) {
         align <- NULL
       }
-      tabular::col_spec(label = cs@label, align = align, width = w)
+      # Do NOT re-stamp @label. Under `subgroup(big_n=)` the merged grid's
+      # cols carry the FIRST sub-grid's per-page suffix ("Placebo\n(N=53)"),
+      # and writing that back on spec@cols would leak that page's Big N
+      # into the outer column header -- duplicating the per-page `(N=x)`
+      # row emitted below the subgroup banner. The engine's cols() merge
+      # preserves the existing @label when the incoming one is unset
+      # (col_spec.R: .prop_is_set), so omitting `label =` pins width and
+      # align without touching the label.
+      tabular::col_spec(align = align, width = w)
     },
     cols,
     widths
