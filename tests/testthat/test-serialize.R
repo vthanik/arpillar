@@ -54,7 +54,13 @@ mk_report <- function() {
       page(id = "pg-1", name = "Table 14.1", objects = list(demo)),
       page(id = "pg-2", name = "Listing 16.2.1", objects = list(lst))
     ),
-    theme = list(font = "Courier New", size = c(base = 9L, title = 11L))
+    # `_meta` is the audit-trail slot at the top of `theme`; the spec
+    # accepts any list here so we use it to prove named-vector round-
+    # trip survival (the assertion below reads `theme$_meta$size`).
+    theme = list(
+      page = list(font_family = "mono", font_size = 9L),
+      `_meta` = list(size = c(base = 9L, title = 11L))
+    )
   )
 }
 
@@ -86,7 +92,7 @@ test_that("named-vector @options and @theme names also survive", {
   expect_named(big_n, c("placebo", "drug"))
   expect_identical(big_n, c(placebo = 86L, drug = 84L))
 
-  size <- back@theme$size
+  size <- back@theme$`_meta`$size
   expect_named(size, c("base", "title"))
   expect_identical(size, c(base = 9L, title = 11L))
 })

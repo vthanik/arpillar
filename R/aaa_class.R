@@ -259,6 +259,12 @@ report <- S7::new_class(
       )
     }
     .check_list_of(self@pages, page, "pages", "page")
+    # Theme conformance: unknown blocks / unknown per-block keys abort
+    # loudly. See `theme.R` -> `.validate_theme()`. Wired here so every
+    # `report()` construction AND every `S7::set_props(report, theme =)`
+    # pass through the same gate -- the design fix for Stage 0's root
+    # cause (validator existed but was never called).
+    .validate_theme(self@theme, call = rlang::caller_env())
     NULL
   }
 )

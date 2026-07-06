@@ -585,7 +585,7 @@ render_figure_rtf <- function(con, object, path, theme = list()) {
 .fig_opt <- function(object, key, theme = list()) {
   theme_path <- switch(
     key,
-    palette  = "styling.palette",
+    palette = "styling.palette",
     ci_level = "styling.ci_level",
     ""
   )

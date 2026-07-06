@@ -517,7 +517,10 @@ test_that("a page-overflowing table defers to tabular's shrink, gaining no slack
   expect_length(w, 2L)
   expect_match(w, "exceed the available content width", all = FALSE)
   expect_match(w, "wider than the printable area", all = FALSE)
-  w1 <- suppressWarnings(.numeric_widths(suppressWarnings(render_spec(ard, obj))))
+  w1 <- suppressWarnings(.numeric_widths(suppressWarnings(render_spec(
+    ard,
+    obj
+  ))))
   expect_equal(w1, w0, tolerance = 1e-8)
 })
 

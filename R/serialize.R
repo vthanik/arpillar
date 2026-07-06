@@ -447,7 +447,9 @@ object_from_json <- function(x) {
 #' @seealso [theme_to_yaml()].
 #' @export
 theme_from_yaml <- function(path) {
-  if (!is.character(path) || length(path) != 1L || anyNA(path) || !nzchar(path)) {
+  if (
+    !is.character(path) || length(path) != 1L || anyNA(path) || !nzchar(path)
+  ) {
     cli::cli_abort(
       "{.arg path} must be a single non-empty character.",
       class = "arpillar_error_input",
@@ -485,7 +487,9 @@ theme_to_yaml <- function(theme, path) {
       call = rlang::caller_env()
     )
   }
-  if (!is.character(path) || length(path) != 1L || anyNA(path) || !nzchar(path)) {
+  if (
+    !is.character(path) || length(path) != 1L || anyNA(path) || !nzchar(path)
+  ) {
     cli::cli_abort(
       "{.arg path} must be a single non-empty character.",
       class = "arpillar_error_input",

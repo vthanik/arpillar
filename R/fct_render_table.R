@@ -386,7 +386,14 @@ render_display <- function(ard, object, theme = list()) {
 #' impossible) rendering as an independent child row -- with its own per-SOC
 #' n(%) -- under EACH parent, instead of colliding on the shared PT name.
 #' @noRd
-.occ_nested_block <- function(d, soc_var, pt_var, arms, sort_mode, skip = TRUE) {
+.occ_nested_block <- function(
+  d,
+  soc_var,
+  pt_var,
+  arms,
+  sort_mode,
+  skip = TRUE
+) {
   soc_d <- d[d$variable == soc_var, ]
   pt_d <- d[d$variable == pt_var, ]
   parent <- .occ_parent_map(d, soc_var, pt_var)
@@ -1234,14 +1241,16 @@ render_rtf <- function(ard, object, path, theme = list()) {
     c("letter", "a4"),
     theme,
     "page.paper"
-  ) %||% "letter"
+  ) %||%
+    "letter"
   ori <- .choice_opt(
     object,
     "orientation",
     c("landscape", "portrait"),
     theme,
     "page.orientation"
-  ) %||% "landscape"
+  ) %||%
+    "landscape"
   m <- .margins_opt(object, theme)
   dims <- .PAPER_IN[[paper]]
   page_w <- if (identical(ori, "landscape")) dims[[2L]] else dims[[1L]]
@@ -1291,7 +1300,10 @@ render_rtf <- function(ard, object, path, theme = list()) {
   big <- NULL
   mode <- .choice_opt(object, "page_n", c("off", "headers")) %||% "off"
   if (identical(mode, "headers")) {
-    big <- .page_big_ns(d, setdiff(names(disp), c("label", "group", "stat_label", ".page")))
+    big <- .page_big_ns(
+      d,
+      setdiff(names(disp), c("label", "group", "stat_label", ".page"))
+    )
   }
   # Route the user's `header_n` template to the per-subgroup (N=x) too.
   # A leading "\n" separates the (N=x) cell from the arm-name row on the

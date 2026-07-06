@@ -77,15 +77,15 @@ test_that("empty theme renders byte-identical to a theme carrying every engine d
   # empty theme and (b) with a theme carrying that path == engine_default;
   # bytes must be equal. Add a new row whenever a new resolver lands.
   cases <- list(
-    empty          = list(),
-    orientation    = list(page = list(orientation = "landscape")),
-    paper          = list(page = list(paper = "letter")),
-    margins        = list(page = list(margins = c(1, 1, 1, 1))),
-    font_family    = list(page = list(font_family = "mono")),
-    font_size      = list(page = list(font_size = 10)),
-    width_mode     = list(page = list(width_mode = "content")),
-    group_skip     = list(layout = list(group_skip = TRUE)),
-    decimals_d     = list(decimals = list(d = 1L))
+    empty = list(),
+    orientation = list(page = list(orientation = "landscape")),
+    paper = list(page = list(paper = "letter")),
+    margins = list(page = list(margins = c(1, 1, 1, 1))),
+    font_family = list(page = list(font_family = "mono")),
+    font_size = list(page = list(font_size = 10)),
+    width_mode = list(page = list(width_mode = "content")),
+    group_skip = list(layout = list(group_skip = TRUE)),
+    decimals_d = list(decimals = list(d = 1L))
   )
 
   # Baseline: empty theme.

@@ -3,14 +3,14 @@
 # never study-wide. No theme dependency, no Setup exposure.
 
 .CDISC_DEFAULTS <- list(
-  subject_id     = "USUBJID",
-  parameter_var  = "PARAMCD",
-  aval           = "AVAL",
-  avisit         = "AVISIT",
-  ae_soc         = "AESOC",
-  ae_pt          = "AEDECOD",
-  cnsr           = "CNSR",
-  trtemfl        = "TRTEMFL"
+  subject_id = "USUBJID",
+  parameter_var = "PARAMCD",
+  aval = "AVAL",
+  avisit = "AVISIT",
+  ae_soc = "AESOC",
+  ae_pt = "AEDECOD",
+  cnsr = "CNSR",
+  trtemfl = "TRTEMFL"
 )
 
 #' The hardcoded CDISC column name for a semantic role.
