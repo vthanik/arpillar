@@ -12,7 +12,8 @@ object(
   roles = list(),
   filters = list(),
   options = list(),
-  footnotes = character(0)
+  footnotes = character(0),
+  meta = list()
 )
 }
 \arguments{

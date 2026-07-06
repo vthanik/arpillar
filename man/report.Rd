@@ -9,7 +9,8 @@ report(
   name = "",
   schema_version = .SCHEMA_VERSION,
   pages = list(),
-  theme = list()
+  theme = list(),
+  meta = list()
 )
 }
 \arguments{

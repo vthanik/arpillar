@@ -162,7 +162,8 @@ object <- S7::new_class(
     footnotes = S7::new_property(
       S7::class_character,
       default = quote(character(0))
-    )
+    ),
+    meta = S7::new_property(S7::class_list, default = quote(list()))
   ),
   validator = function(self) {
     .check_scalar_chr(self@id, "id")
@@ -232,7 +233,8 @@ report <- S7::new_class(
       default = quote(.SCHEMA_VERSION)
     ),
     pages = S7::new_property(S7::class_list, default = quote(list())),
-    theme = S7::new_property(S7::class_list, default = quote(list()))
+    theme = S7::new_property(S7::class_list, default = quote(list())),
+    meta = S7::new_property(S7::class_list, default = quote(list()))
   ),
   validator = function(self) {
     .check_scalar_chr(self@id, "id")

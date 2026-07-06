@@ -95,7 +95,8 @@
     roles = lapply(x@roles, .encode_role),
     filters = .encode_value(x@filters),
     options = .encode_value(x@options),
-    footnotes = as.list(x@footnotes)
+    footnotes = as.list(x@footnotes),
+    meta = .encode_value(x@meta)
   )
 }
 
@@ -115,7 +116,8 @@
     name = x@name,
     schema_version = x@schema_version,
     pages = lapply(x@pages, .encode_page),
-    theme = .encode_value(x@theme)
+    theme = .encode_value(x@theme),
+    meta = .encode_value(x@meta)
   )
 }
 
@@ -152,7 +154,10 @@
     roles = lapply(x$roles %||% list(), .decode_role),
     filters = .as_list(.decode_value(x$filters)),
     options = .as_list(.decode_value(x$options)),
-    footnotes = .as_chr(x$footnotes)
+    footnotes = .as_chr(x$footnotes),
+    # Additive: v1 documents without `meta` decode to the empty list (the
+    # pre-audit-trail behavior). No schema bump required.
+    meta = .as_list(.decode_value(x$meta))
   )
 }
 
@@ -172,7 +177,9 @@
     name = x$name %||% "",
     schema_version = as.integer(x$schema_version),
     pages = lapply(x$pages %||% list(), .decode_page),
-    theme = .as_list(.decode_value(x$theme))
+    theme = .as_list(.decode_value(x$theme)),
+    # Additive; empty on v1 documents (see .decode_object).
+    meta = .as_list(.decode_value(x$meta))
   )
 }
 
