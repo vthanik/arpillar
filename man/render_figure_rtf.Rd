@@ -14,6 +14,10 @@ render_figure_rtf(con, object, path, theme = list())
 
 \item{path}{\emph{Destination RTF path.} \verb{<character(1)>: required}. Must end in
 \code{.rtf}; the parent directory must exist.}
+
+\item{theme}{\emph{Study-level defaults.} \verb{<list>: default }list()``. Passed
+to \code{\link[=render_ggplot]{render_ggplot()}} for palette / ci_level, and threaded into the
+'tabular' preset so figures pick up Setup's page chrome.}
 }
 \value{
 \emph{\verb{<character(1)>}.} The \code{path}, invisibly.

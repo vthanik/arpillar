@@ -15,6 +15,10 @@ table \code{title}, the display \code{options}, and any \code{footnotes}.}
 
 \item{path}{\emph{Destination RTF path.} \verb{<character(1)>: required}. Must end in
 \code{.rtf}; the parent directory must exist.}
+
+\item{theme}{\emph{Study-level defaults.} \verb{<list>: default }list()``. Passed to
+\code{\link[=render_spec]{render_spec()}} so the emitted RTF picks up Setup's page chrome and
+per-stat display keys.}
 }
 \value{
 \emph{\verb{<character(1)>}.} The \code{path}, invisibly.

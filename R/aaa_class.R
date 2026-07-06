@@ -145,6 +145,13 @@ role <- S7::new_class(
 #' @param options *Typed rendering options.* `<list>: default list()`. May hold
 #'   named atomic vectors; names survive round-trip via the shared value codec.
 #' @param footnotes *Footnote lines.* `<character>: default character(0)`.
+#' @param meta *Audit-trail block.* `<list>: default list()`. Free-form named
+#'   list stamped by the workspace layer (arframe) with `created_at`,
+#'   `created_by`, `modified_at`, `modified_by`, and an optional
+#'   `reviewed = list(by, at, notes)`. Timestamps are ISO 8601 strings.
+#'   An empty list means "no audit trail yet" (the byte-identical
+#'   pre-meta behavior). Round-trips through JSON via the shared value
+#'   codec.
 #'
 #' @return *`object` S7 object.*
 #' @export
@@ -219,6 +226,8 @@ page <- S7::new_class(
 #'   1L`. Stamped into the JSON; deserialization rejects an out-of-range value.
 #' @param pages *Ordered pages.* `<list of page>: default list()`.
 #' @param theme *Theme settings.* `<list>: default list()`.
+#' @param meta *Audit-trail block.* `<list>: default list()`. Same shape as
+#'   `object@meta`; see [object()] for the fields.
 #'
 #' @return *`report` S7 object.*
 #' @export

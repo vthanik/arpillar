@@ -13,6 +13,10 @@ render_ggplot(con, object, theme = list())
 \code{"line"} (mean +/- CI), \code{"box"} (grouped box), or \code{"km"} (Kaplan-Meier).
 Binds a \code{dataset} and exposes \code{"x"} / \code{"y"} / \code{"group"} (line, box) or
 \code{"time"} / \code{"censor"} / \code{"group"} (km) roles.}
+
+\item{theme}{\emph{Study-level defaults.} \verb{<list>: default }list()``. Consulted
+for \code{styling.palette} (ColorBrewer name) and `styling.ci_level` when the
+output does not carry its own.}
 }
 \value{
 \emph{\verb{<ggplot>} or \verb{<patchwork>}.} One plot object -- the screen render,

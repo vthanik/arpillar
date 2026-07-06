@@ -102,6 +102,10 @@
 #' @param object *The configured output.* `<object>: required`. Read for its
 #'   `roles` (variable labels, summarize order) and `options` (precision). Must
 #'   be the same object [build_ard()] consumed.
+#' @param theme *Study-level defaults.* `<list>: default `list()``. Setup's
+#'   theme block; consulted by [resolve_option()] when the output does not
+#'   set a display option locally. An empty theme falls through to engine
+#'   defaults, byte-identical to the pre-theme render leg.
 #'
 #' @return *`<data.frame>`.* A wide display frame: a `label` stub column plus one
 #'   column per arm. Feed it to [render_rtf()] (via 'tabular') or inspect it
@@ -813,6 +817,10 @@ render_display <- function(ard, object, theme = list()) {
 #'   [build_ard()].
 #' @param object *The configured output.* `<object>: required`. Supplies the
 #'   table `title`, the display `options`, and any `footnotes`.
+#' @param theme *Study-level defaults.* `<list>: default `list()``. Threaded
+#'   into [render_display()] and [`.apply_preset()`][arpillar:::.apply_preset]
+#'   so page chrome and per-stat display keys inherit from Setup when the
+#'   output does not override.
 #'
 #' @return *`<tabular::tabular_spec>`.* The assembled spec. Feed it to
 #'   `tabular::emit()` for a file backend, or `htmltools::as.tags()` for an
@@ -905,6 +913,9 @@ render_spec <- function(ard, object, theme = list()) {
 #'   table `title`, the display `options`, and any `footnotes`.
 #' @param path *Destination RTF path.* `<character(1)>: required`. Must end in
 #'   `.rtf`; the parent directory must exist.
+#' @param theme *Study-level defaults.* `<list>: default `list()``. Passed to
+#'   [render_spec()] so the emitted RTF picks up Setup's page chrome and
+#'   per-stat display keys.
 #'
 #' @return *`<character(1)>`.* The `path`, invisibly.
 #'

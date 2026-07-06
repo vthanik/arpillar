@@ -107,6 +107,9 @@ NULL
 #'   `"line"` (mean +/- CI), `"box"` (grouped box), or `"km"` (Kaplan-Meier).
 #'   Binds a `dataset` and exposes `"x"` / `"y"` / `"group"` (line, box) or
 #'   `"time"` / `"censor"` / `"group"` (km) roles.
+#' @param theme *Study-level defaults.* `<list>: default `list()``. Consulted
+#'   for `styling.palette` (ColorBrewer name) and `styling.ci_level` when the
+#'   output does not carry its own.
 #'
 #' @return *`<ggplot>` or `<patchwork>`.* One plot object -- the screen render,
 #'   and the same object [render_figure_rtf()] rasterizes to paper. A `"km"`
@@ -446,6 +449,9 @@ render_ggplot <- function(con, object, theme = list()) {
 #'   [render_ggplot()]; supplies the plot, the `title`, and any `footnotes`.
 #' @param path *Destination RTF path.* `<character(1)>: required`. Must end in
 #'   `.rtf`; the parent directory must exist.
+#' @param theme *Study-level defaults.* `<list>: default `list()``. Passed
+#'   to [render_ggplot()] for palette / ci_level, and threaded into the
+#'   'tabular' preset so figures pick up Setup's page chrome.
 #'
 #' @return *`<character(1)>`.* The `path`, invisibly.
 #'

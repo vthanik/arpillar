@@ -12,6 +12,11 @@ render_spec(ard, object, theme = list())
 
 \item{object}{\emph{The configured output.} \verb{<object>: required}. Supplies the
 table \code{title}, the display \code{options}, and any \code{footnotes}.}
+
+\item{theme}{\emph{Study-level defaults.} \verb{<list>: default }list()``. Threaded
+into \code{\link[=render_display]{render_display()}} and \code{\link[arpillar:::.apply_preset]{.apply_preset()}}
+so page chrome and per-stat display keys inherit from Setup when the
+output does not override.}
 }
 \value{
 \emph{\verb{<tabular::tabular_spec>}.} The assembled spec. Feed it to
