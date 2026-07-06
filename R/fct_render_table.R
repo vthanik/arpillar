@@ -818,9 +818,9 @@ render_display <- function(ard, object, theme = list()) {
 #' @param object *The configured output.* `<object>: required`. Supplies the
 #'   table `title`, the display `options`, and any `footnotes`.
 #' @param theme *Study-level defaults.* `<list>: default `list()``. Threaded
-#'   into [render_display()] and [`.apply_preset()`][arpillar:::.apply_preset]
-#'   so page chrome and per-stat display keys inherit from Setup when the
-#'   output does not override.
+#'   into [render_display()] and the internal preset builder so page chrome
+#'   and per-stat display keys inherit from Setup when the output does not
+#'   override.
 #'
 #' @return *`<tabular::tabular_spec>`.* The assembled spec. Feed it to
 #'   `tabular::emit()` for a file backend, or `htmltools::as.tags()` for an
