@@ -217,11 +217,12 @@ build_ard <- function(con, object) {
 #' `fallback` (the analysis arm -- historic behavior).
 #' @noRd
 .pop_arm_var <- function(object, catalog = NULL, fallback = NULL) {
-  ovr <- object@options$pop_arm
+  # `[[` for exact match -- see `.arm_var()` above for the partial-match trap.
+  ovr <- object@options[["pop_arm"]]
   if (.usable(ovr)) {
     return(as.character(ovr)[[1L]])
   }
-  if (!is.null(catalog) && .usable(object@options$arm_mode)) {
+  if (!is.null(catalog) && .usable(object@options[["arm_mode"]])) {
     v <- resolve_arm(object, catalog, role = "pop")
     if (.usable(v)) {
       return(v)
@@ -392,11 +393,15 @@ build_ard <- function(con, object) {
 #' so render_display sees the same column name without needing catalog.
 #' @noRd
 .arm_var <- function(object, catalog = NULL) {
-  ovr <- object@options$arm
+  # `[[` (exact match) not `$` (partial match): `options$arm` silently
+  # matches `options$arm_mode`, so a preset that only sets `arm_mode`
+  # would be read as if it had set `arm` too -- and take the literal
+  # `arm_mode` value ("actual"/"planned") as a column name.
+  ovr <- object@options[["arm"]]
   if (.usable(ovr)) {
     return(as.character(ovr)[[1L]])
   }
-  if (!is.null(catalog) && .usable(object@options$arm_mode)) {
+  if (!is.null(catalog) && .usable(object@options[["arm_mode"]])) {
     v <- resolve_arm(object, catalog)
     if (.usable(v)) {
       return(v)

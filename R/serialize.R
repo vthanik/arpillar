@@ -355,3 +355,255 @@ report_from_json <- function(x) {
   }
   vapply(x, as.character, character(1))
 }
+
+# ---- object codec (single-output round-trip) ------------------------------
+
+#' Serialize a single output object to JSON
+#'
+#' The per-output half of the folder-format codec: `report_to_folder()`
+#' writes `outputs/<id>.json` via this. A stored file wraps the plain
+#' `.encode_object()` payload in a `{schema_version, object}` envelope so
+#' the same version gate `report_from_json()` uses applies here too.
+#'
+#' @param object *The output.* `<object>: required`.
+#' @param path *Output file.* `<character(1)> | NULL: default NULL`.
+#' @return *`<character(1)>`.* JSON string or (when `path` is given) the path.
+#' @seealso [object_from_json()], [report_to_folder()].
+#' @export
+object_to_json <- function(object, path = NULL) {
+  if (!S7::S7_inherits(object, arpillar::object)) {
+    cli::cli_abort(
+      c(
+        "{.arg object} must be a {.cls object} S7 object.",
+        "x" = "You supplied {.obj_type_friendly {object}}."
+      ),
+      class = "arpillar_error_input",
+      call = rlang::caller_env()
+    )
+  }
+  doc <- list(
+    schema_version = .SCHEMA_VERSION,
+    object = .encode_object(object)
+  )
+  json <- jsonlite::toJSON(doc, auto_unbox = TRUE, null = "null", pretty = TRUE)
+  json <- as.character(json)
+  if (is.null(path)) {
+    return(json)
+  }
+  # Atomic write: through a `.tmp` sibling that a reader can filter out.
+  tmp <- paste0(path, ".tmp")
+  writeLines(json, tmp)
+  file.rename(tmp, path)
+  invisible(path)
+}
+
+#' Read a single output object from JSON
+#' @param x *Source.* `<character(1)>: required`. File path or JSON string.
+#' @return *`<object>`.*
+#' @seealso [object_to_json()].
+#' @export
+object_from_json <- function(x) {
+  if (!is.character(x) || length(x) != 1L || anyNA(x)) {
+    cli::cli_abort(
+      c(
+        "{.arg x} must be a single JSON string or file path.",
+        "x" = "You supplied {.obj_type_friendly {x}}."
+      ),
+      class = "arpillar_error_input",
+      call = rlang::caller_env()
+    )
+  }
+  doc <- jsonlite::fromJSON(x, simplifyVector = FALSE)
+  ver <- doc$schema_version
+  if (
+    !is.numeric(ver) ||
+      length(ver) != 1L ||
+      ver < .MIN_READABLE ||
+      ver > .SCHEMA_VERSION
+  ) {
+    cli::cli_abort(
+      c(
+        "Cannot read this output: unsupported {.arg schema_version}.",
+        "x" = "Got {.val {ver}}.",
+        "i" = "This reader supports versions {.val {(.MIN_READABLE)}} to {.val {(.SCHEMA_VERSION)}}."
+      ),
+      class = "arpillar_error_serialize",
+      call = rlang::caller_env()
+    )
+  }
+  .decode_object(doc$object)
+}
+
+# ---- theme (setup.yml) codec ----------------------------------------------
+
+#' Read a theme block from a YAML file
+#'
+#' The theme carries study-level configuration (paths, sources, populations,
+#' preferences) written by arframe's Setup mode. Uses `yaml::read_yaml()` when
+#' the `yaml` package is available; otherwise aborts with a clear message.
+#'
+#' @param path *Path to a `setup.yml` file.* `<character(1)>: required`.
+#' @return *`<list>`.* The theme list; empty list when the file is empty.
+#' @seealso [theme_to_yaml()].
+#' @export
+theme_from_yaml <- function(path) {
+  if (!is.character(path) || length(path) != 1L || anyNA(path) || !nzchar(path)) {
+    cli::cli_abort(
+      "{.arg path} must be a single non-empty character.",
+      class = "arpillar_error_input",
+      call = rlang::caller_env()
+    )
+  }
+  if (!file.exists(path)) {
+    return(list())
+  }
+  if (!requireNamespace("yaml", quietly = TRUE)) {
+    cli::cli_abort(
+      c(
+        "The {.pkg yaml} package is required to read {.path setup.yml} files.",
+        "i" = "Install it with {.code install.packages('yaml')}."
+      ),
+      class = "arpillar_error_input",
+      call = rlang::caller_env()
+    )
+  }
+  raw <- yaml::read_yaml(path)
+  if (is.null(raw)) list() else as.list(raw)
+}
+
+#' Write a theme block to a YAML file
+#' @param theme *The theme list.* `<list>: required`.
+#' @param path *Output path.* `<character(1)>: required`.
+#' @return *`<character(1)>`.* The written path, invisibly.
+#' @seealso [theme_from_yaml()].
+#' @export
+theme_to_yaml <- function(theme, path) {
+  if (!is.list(theme)) {
+    cli::cli_abort(
+      "{.arg theme} must be a list.",
+      class = "arpillar_error_input",
+      call = rlang::caller_env()
+    )
+  }
+  if (!is.character(path) || length(path) != 1L || anyNA(path) || !nzchar(path)) {
+    cli::cli_abort(
+      "{.arg path} must be a single non-empty character.",
+      class = "arpillar_error_input",
+      call = rlang::caller_env()
+    )
+  }
+  if (!requireNamespace("yaml", quietly = TRUE)) {
+    cli::cli_abort(
+      c(
+        "The {.pkg yaml} package is required to write {.path setup.yml} files.",
+        "i" = "Install it with {.code install.packages('yaml')}."
+      ),
+      class = "arpillar_error_input",
+      call = rlang::caller_env()
+    )
+  }
+  dir.create(dirname(path), recursive = TRUE, showWarnings = FALSE)
+  yaml::write_yaml(theme, path)
+  invisible(path)
+}
+
+# ---- report-as-folder codec (setup.yml + outputs/<id>.json) ---------------
+
+#' Read a report from a project folder
+#'
+#' The folder-as-format read: `<dir>/setup.yml` becomes `report@theme`;
+#' every `<dir>/outputs/*.json` decodes to one output, all attached to a
+#' single default page. Unreachable / malformed files log a warning and are
+#' skipped -- one bad output cannot block opening the whole project.
+#'
+#' @param dir *Project directory.* `<character(1)>: required`.
+#' @return *`<report>`.*
+#' @seealso [report_to_folder()].
+#' @export
+report_from_folder <- function(dir) {
+  if (!is.character(dir) || length(dir) != 1L || !dir.exists(dir)) {
+    cli::cli_abort(
+      c(
+        "{.arg dir} must be an existing directory.",
+        "x" = "Got {.path {dir}}."
+      ),
+      class = "arpillar_error_input",
+      call = rlang::caller_env()
+    )
+  }
+  theme <- theme_from_yaml(file.path(dir, "setup.yml"))
+  outputs_dir <- file.path(dir, "outputs")
+  files <- if (dir.exists(outputs_dir)) {
+    list.files(outputs_dir, pattern = "\\.json$", full.names = TRUE)
+  } else {
+    character(0)
+  }
+  # Skip in-flight writes -- `.tmp` siblings from a concurrent writer.
+  files <- files[!endsWith(files, ".tmp.json")]
+  objects <- lapply(files, function(f) {
+    tryCatch(object_from_json(f), error = function(e) {
+      cli::cli_warn(c(
+        "Skipping unreadable output {.path {basename(f)}}.",
+        "i" = "{conditionMessage(e)}"
+      ))
+      NULL
+    })
+  })
+  objects <- Filter(Negate(is.null), objects)
+  page1 <- page(id = "p1", name = "Page 1", objects = objects)
+  report(
+    id = "r1",
+    name = as.character(theme[["_meta"]]$name %||% basename(dir)),
+    pages = list(page1),
+    theme = theme
+  )
+}
+
+#' Write a report to a project folder
+#'
+#' Writes `<dir>/setup.yml` from `report@theme` + one
+#' `<dir>/outputs/<id>.json` per output. Atomic per file (via a `.tmp`
+#' sibling rename), so a reader mid-write sees either the previous content
+#' or the new content, never a partial line.
+#'
+#' @param report *The document.* `<report>: required`.
+#' @param dir *Project directory.* `<character(1)>: required`.
+#' @return *`<character(1)>`.* `dir`, invisibly.
+#' @seealso [report_from_folder()].
+#' @export
+report_to_folder <- function(report, dir) {
+  if (!S7::S7_inherits(report, arpillar::report)) {
+    cli::cli_abort(
+      c(
+        "{.arg report} must be a {.cls report} S7 object.",
+        "x" = "You supplied {.obj_type_friendly {report}}."
+      ),
+      class = "arpillar_error_input",
+      call = rlang::caller_env()
+    )
+  }
+  if (!is.character(dir) || length(dir) != 1L || !nzchar(dir)) {
+    cli::cli_abort(
+      "{.arg dir} must be a single non-empty character.",
+      class = "arpillar_error_input",
+      call = rlang::caller_env()
+    )
+  }
+  dir.create(dir, recursive = TRUE, showWarnings = FALSE)
+  # setup.yml: only when the theme is non-empty. A dev session with the
+  # default (empty) theme should not stamp an empty file on disk.
+  theme <- report@theme
+  if (length(theme) > 0L) {
+    theme_to_yaml(theme, file.path(dir, "setup.yml"))
+  }
+  outputs_dir <- file.path(dir, "outputs")
+  dir.create(outputs_dir, recursive = TRUE, showWarnings = FALSE)
+  # Emit one JSON per output. Walk the pages so a moved output ends up in
+  # the right file (naming is by id, not by page).
+  for (pg in report@pages) {
+    for (ob in pg@objects) {
+      object_to_json(ob, path = file.path(outputs_dir, paste0(ob@id, ".json")))
+    }
+  }
+  invisible(dir)
+}

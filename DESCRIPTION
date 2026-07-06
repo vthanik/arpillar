@@ -29,7 +29,8 @@ Suggests:
     nanoparquet,
     testthat (>= 3.0.0),
     vdiffr,
-    withr
+    withr,
+    yaml
 Remotes:
     vthanik/artoo,
     vthanik/tabular@5dfd80ca5bcb728b9905d731ed07ea650f02ee90
