@@ -4,7 +4,7 @@
 \alias{render_ggplot}
 \title{Render a figure object to a ggplot (the screen rasterizer)}
 \usage{
-render_ggplot(con, object)
+render_ggplot(con, object, theme = list())
 }
 \arguments{
 \item{con}{\emph{The catalog.} \verb{<catalog>: required}. From \code{\link[=engine_open]{engine_open()}}.}
@@ -13,6 +13,10 @@ render_ggplot(con, object)
 \code{"line"} (mean +/- CI), \code{"box"} (grouped box), or \code{"km"} (Kaplan-Meier).
 Binds a \code{dataset} and exposes \code{"x"} / \code{"y"} / \code{"group"} (line, box) or
 \code{"time"} / \code{"censor"} / \code{"group"} (km) roles.}
+
+\item{theme}{\emph{Study-level defaults.} \verb{<list>: default }list()``. Consulted
+for \code{styling.palette} (ColorBrewer name) and `styling.ci_level` when the
+output does not carry its own.}
 }
 \value{
 \emph{\verb{<ggplot>} or \verb{<patchwork>}.} One plot object -- the screen render,

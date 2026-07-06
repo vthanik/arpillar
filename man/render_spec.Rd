@@ -4,7 +4,7 @@
 \alias{render_spec}
 \title{Build the 'tabular' spec for an ARD (the screen == paper seam)}
 \usage{
-render_spec(ard, object)
+render_spec(ard, object, theme = list())
 }
 \arguments{
 \item{ard}{\emph{The Analysis Results Data.} \verb{<card>: required}. From
@@ -12,6 +12,11 @@ render_spec(ard, object)
 
 \item{object}{\emph{The configured output.} \verb{<object>: required}. Supplies the
 table \code{title}, the display \code{options}, and any \code{footnotes}.}
+
+\item{theme}{\emph{Study-level defaults.} \verb{<list>: default }list()``. Threaded
+into \code{\link[=render_display]{render_display()}} and the internal preset builder so page chrome
+and per-stat display keys inherit from Setup when the output does not
+override.}
 }
 \value{
 \emph{\verb{<tabular::tabular_spec>}.} The assembled spec. Feed it to

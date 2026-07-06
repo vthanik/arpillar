@@ -102,6 +102,10 @@
 #' @param object *The configured output.* `<object>: required`. Read for its
 #'   `roles` (variable labels, summarize order) and `options` (precision). Must
 #'   be the same object [build_ard()] consumed.
+#' @param theme *Study-level defaults.* `<list>: default `list()``. Setup's
+#'   theme block; consulted by [resolve_option()] when the output does not
+#'   set a display option locally. An empty theme falls through to engine
+#'   defaults, byte-identical to the pre-theme render leg.
 #'
 #' @return *`<data.frame>`.* A wide display frame: a `label` stub column plus one
 #'   column per arm. Feed it to [render_rtf()] (via 'tabular') or inspect it
@@ -141,20 +145,25 @@
 #' @seealso [build_ard()] for the ARD stage that feeds this; [render_rtf()] for
 #'   the 'tabular' render of the frame this returns.
 #' @export
-render_display <- function(ard, object) {
+render_display <- function(ard, object, theme = list()) {
   .check_object(object)
   d <- as.data.frame(ard)
+  # `as.data.frame` drops the stamped `arm_var` attr; carry it forward so
+  # downstream helpers see it.
+  attr(d, "arm_var") <- attr(ard, "arm_var")
 
   if (object@type == "occurrence") {
-    return(.occurrence_display(d, object))
+    return(.occurrence_display(d, object, theme))
   }
 
-  arm_var <- .arm_var(object)
+  # build_ard stamps the resolved arm var on the ARD -- read it so
+  # render_display sees the same column name build_ard grouped by.
+  arm_var <- attr(d, "arm_var") %||% .arm_var(object)
   arms <- .apply_arm_levels(.arm_levels(d, arm_var), .arm_item_levels(object))
   pb <- .page_by_opt(object)
   # Mirror build_ard(): the page-by variable has no row block of its own.
   items <- .drop_page_by_item(.summarize_items(object), pb)
-  decimals <- .decimals_opt(object)
+  decimals <- .decimals_opt(object, theme)
   stats <- .stats_opt(object)
 
   # Build the row blocks in summarize order, then rbind into one frame.
@@ -328,8 +337,8 @@ render_display <- function(ard, object) {
 
 #' The occurrence display: a SOC header row + indented PT rows per arm.
 #' @noRd
-.occurrence_display <- function(d, object) {
-  arm_var <- .arm_var(object)
+.occurrence_display <- function(d, object, theme = list()) {
+  arm_var <- attr(d, "arm_var") %||% .arm_var(object)
   arms <- .apply_arm_levels(
     .occ_arm_levels(d, arm_var),
     .arm_item_levels(object)
@@ -347,7 +356,7 @@ render_display <- function(ard, object) {
     hier_vars[[2L]],
     arms,
     sort_mode,
-    skip = .group_skip_opt(object)
+    skip = .group_skip_opt(object, theme)
   )
 }
 
@@ -706,9 +715,14 @@ render_display <- function(ard, object) {
 }
 
 #' The `group_skip` layout option: TRUE unless explicitly disabled.
+#' Setup `theme$layout$group_skip` acts as the study default; per-output
+#' `options$group_skip = FALSE` still wins.
 #' @noRd
-.group_skip_opt <- function(object) {
-  !identical(object@options$group_skip, FALSE)
+.group_skip_opt <- function(object, theme = list()) {
+  !identical(
+    resolve_option(object, theme, "group_skip", "layout.group_skip", TRUE),
+    FALSE
+  )
 }
 
 #' An item's display label, falling back to the source variable name.
@@ -732,10 +746,11 @@ render_display <- function(ard, object) {
   d
 }
 
-#' The base decimal precision `d` from the object's options (default 1).
+#' The base decimal precision `d` -- object override, else theme
+#' `decimals.d`, else `.DECIMALS_DEFAULT`.
 #' @noRd
-.decimals_opt <- function(object) {
-  d <- object@options$decimals
+.decimals_opt <- function(object, theme = list()) {
+  d <- resolve_option(object, theme, "decimals", "decimals.d", NULL)
   if (is.null(d) || length(d) != 1L || is.na(d)) {
     return(.DECIMALS_DEFAULT)
   }
@@ -802,6 +817,10 @@ render_display <- function(ard, object) {
 #'   [build_ard()].
 #' @param object *The configured output.* `<object>: required`. Supplies the
 #'   table `title`, the display `options`, and any `footnotes`.
+#' @param theme *Study-level defaults.* `<list>: default `list()``. Threaded
+#'   into [render_display()] and the internal preset builder so page chrome
+#'   and per-stat display keys inherit from Setup when the output does not
+#'   override.
 #'
 #' @return *`<tabular::tabular_spec>`.* The assembled spec. Feed it to
 #'   `tabular::emit()` for a file backend, or `htmltools::as.tags()` for an
@@ -848,8 +867,8 @@ render_display <- function(ard, object) {
 #' @seealso [render_rtf()] for the emit leg built on this spec;
 #'   [render_display()] for the pure pivot this assembles from.
 #' @export
-render_spec <- function(ard, object) {
-  disp <- render_display(ard, object)
+render_spec <- function(ard, object, theme = list()) {
+  disp <- render_display(ard, object, theme)
   arms <- setdiff(names(disp), c("label", "group", "stat_label", ".page"))
   d <- as.data.frame(ard)
 
@@ -860,12 +879,18 @@ render_spec <- function(ard, object) {
   )
   # Geometry + page chrome FIRST: `.pin_col_widths()` measures autofit under
   # the spec's preset, so the preset must be attached before the pin.
-  spec <- .apply_preset(spec, object)
-  spec <- .apply_cols(spec, arms, .header_n_labels(d, object, arms), object)
+  spec <- .apply_preset(spec, object, theme)
+  spec <- .apply_cols(
+    spec,
+    arms,
+    .header_n_labels(d, object, arms),
+    object,
+    theme
+  )
   spec <- .apply_spans(spec, object, arms)
   spec <- .apply_subgroup(spec, object, d, disp)
   spec <- .apply_panels(spec, object)
-  .pin_col_widths(spec, .printable_width_in(object))
+  .pin_col_widths(spec, .printable_width_in(object, theme))
 }
 
 # ---- render_rtf -----------------------------------------------------------
@@ -888,6 +913,9 @@ render_spec <- function(ard, object) {
 #'   table `title`, the display `options`, and any `footnotes`.
 #' @param path *Destination RTF path.* `<character(1)>: required`. Must end in
 #'   `.rtf`; the parent directory must exist.
+#' @param theme *Study-level defaults.* `<list>: default `list()``. Passed to
+#'   [render_spec()] so the emitted RTF picks up Setup's page chrome and
+#'   per-stat display keys.
 #'
 #' @return *`<character(1)>`.* The `path`, invisibly.
 #'
@@ -925,9 +953,9 @@ render_spec <- function(ard, object) {
 #' @seealso [render_spec()] for the spec this emits; [render_display()] for the
 #'   pure pivot underneath it; [build_ard()] for the ARD stage.
 #' @export
-render_rtf <- function(ard, object, path) {
+render_rtf <- function(ard, object, path, theme = list()) {
   .check_rtf_path(path)
-  spec <- render_spec(ard, object)
+  spec <- render_spec(ard, object, theme)
   tabular::emit(spec, path, format = "rtf")
   invisible(path)
 }
@@ -938,7 +966,13 @@ render_rtf <- function(ard, object, path) {
 #' `labels` (from `.header_n_labels()`) overrides an arm's header text; an
 #' arm absent from it keeps its level literal.
 #' @noRd
-.apply_cols <- function(spec, arms, labels = NULL, object = NULL) {
+.apply_cols <- function(
+  spec,
+  arms,
+  labels = NULL,
+  object = NULL,
+  theme = list()
+) {
   arm_specs <- stats::setNames(
     lapply(arms, function(a) {
       lab <- labels[[a]] %||% a
@@ -972,7 +1006,7 @@ render_rtf <- function(ard, object, path) {
       group_display = "header_row",
       label = ""
     )
-    if (!is.null(object) && identical(object@options$group_skip, FALSE)) {
+    if (!is.null(object) && !.group_skip_opt(object, theme)) {
       group_args$group_skip <- FALSE
     }
     list(
@@ -989,10 +1023,17 @@ render_rtf <- function(ard, object, path) {
 
 #' A forgiving scalar-choice layout option: the value when valid, else NULL
 #' (the caller falls back to the schema default). A display option never
-#' aborts a render -- the `.hier_sort_opt()` precedent.
+#' aborts a render -- the `.hier_sort_opt()` precedent. When `theme_path`
+#' is set, a valid theme value acts as the study-level default.
 #' @noRd
-.choice_opt <- function(object, key, choices) {
-  v <- object@options[[key]]
+.choice_opt <- function(
+  object,
+  key,
+  choices,
+  theme = list(),
+  theme_path = NULL
+) {
+  v <- resolve_option(object, theme, key, theme_path %||% "", NULL)
   if (is.null(v) || length(v) != 1L || is.na(v) || !v %in% choices) {
     return(NULL)
   }
@@ -1001,8 +1042,8 @@ render_rtf <- function(ard, object, path) {
 
 #' A forgiving length-1 non-empty string option, else NULL.
 #' @noRd
-.chr1_opt <- function(object, key) {
-  v <- object@options[[key]]
+.chr1_opt <- function(object, key, theme = list(), theme_path = NULL) {
+  v <- resolve_option(object, theme, key, theme_path %||% "", NULL)
   if (is.null(v) || length(v) != 1L || is.na(v) || !nzchar(v)) {
     return(NULL)
   }
@@ -1024,10 +1065,12 @@ render_rtf <- function(ard, object, path) {
 
 #' Margins in inches, always length 4 (top/right/bottom/left -- the
 #' 'tabular' `preset(margins =)` order). `options$margins` may be length 1
-#' (all sides) or 4; anything else falls back to the 1in default.
+#' (all sides) or 4; theme `page.margins` acts as the study default;
+#' anything else falls back to the 1in default.
 #' @noRd
-.margins_opt <- function(object) {
-  m <- suppressWarnings(as.numeric(object@options$margins))
+.margins_opt <- function(object, theme = list()) {
+  raw <- resolve_option(object, theme, "margins", "page.margins", NULL)
+  m <- suppressWarnings(as.numeric(raw))
   if (length(m) == 1L && !anyNA(m) && m >= 0) {
     return(rep(m, 4L))
   }
@@ -1037,10 +1080,12 @@ render_rtf <- function(ard, object, path) {
   rep(1, 4L)
 }
 
-#' The font size option: a positive scalar, else NULL.
+#' The font size option: a positive scalar (object override, else theme
+#' `page.font_size`), else NULL.
 #' @noRd
-.font_size_opt <- function(object) {
-  v <- suppressWarnings(as.numeric(object@options$font_size))
+.font_size_opt <- function(object, theme = list()) {
+  raw <- resolve_option(object, theme, "font_size", "page.font_size", NULL)
+  v <- suppressWarnings(as.numeric(raw))
   if (length(v) != 1L || is.na(v) || v <= 0) {
     return(NULL)
   }
@@ -1057,9 +1102,10 @@ render_rtf <- function(ard, object, path) {
 #' a `list(left =, center =, right =)` of character vectors (one element
 #' per band row). Returns NULL when unset/empty; ABORTS (this is the one
 #' non-forgiving layout option) when a string carries a render-time token.
+#' Object override wins; else theme `page.<key>`.
 #' @noRd
-.band_opt <- function(object, key) {
-  b <- object@options[[key]]
+.band_opt <- function(object, key, theme = list()) {
+  b <- resolve_option(object, theme, key, paste0("page.", key), NULL)
   if (is.null(b) || !is.list(b)) {
     return(NULL)
   }
@@ -1097,39 +1143,66 @@ render_rtf <- function(ard, object, path) {
 #' attached -- so a layout-free object renders byte-identically to the
 #' pre-layout engine.
 #' @noRd
-.apply_preset <- function(spec, object) {
+.apply_preset <- function(spec, object, theme = list()) {
   knobs <- list()
-  ori <- .choice_opt(object, "orientation", c("landscape", "portrait"))
+  ori <- .choice_opt(
+    object,
+    "orientation",
+    c("landscape", "portrait"),
+    theme,
+    "page.orientation"
+  )
   if (!is.null(ori) && ori != "landscape") {
     knobs$orientation <- ori
   }
-  paper <- .choice_opt(object, "paper", c("letter", "a4"))
+  paper <- .choice_opt(
+    object,
+    "paper",
+    c("letter", "a4"),
+    theme,
+    "page.paper"
+  )
   if (!is.null(paper) && paper != "letter") {
     knobs$paper_size <- paper
   }
-  if (!is.null(object@options$margins)) {
-    m <- .margins_opt(object)
+  # Margins departs from default only when either object or theme sets it.
+  margins_set <- !is.null(object@options$margins) ||
+    !is.null(.theme_at(theme, "page.margins"))
+  if (margins_set) {
+    m <- .margins_opt(object, theme)
     if (!all(m == 1)) {
       knobs$margins <- m
     }
   }
-  fam <- .choice_opt(object, "font_family", c("mono", "sans", "serif"))
+  fam <- .choice_opt(
+    object,
+    "font_family",
+    c("mono", "sans", "serif"),
+    theme,
+    "page.font_family"
+  )
   if (!is.null(fam) && fam != "mono") {
     knobs$font_family <- fam
   }
-  fs <- .font_size_opt(object)
+  fs <- .font_size_opt(object, theme)
   if (!is.null(fs) && fs != 10) {
     knobs$font_size <- fs
   }
-  wm <- .choice_opt(object, "width_mode", c("content", "window", "fixed"))
+  wm <- .choice_opt(
+    object,
+    "width_mode",
+    c("content", "window", "fixed"),
+    theme,
+    "page.width_mode"
+  )
   if (!is.null(wm) && wm != "content") {
     knobs$width_mode <- wm
   }
-  ph <- .band_opt(object, "pagehead")
+  ph <- .band_opt(object, "pagehead", theme)
   if (!is.null(ph)) {
     knobs$pagehead <- ph
   }
-  pf <- .band_opt(object, "pagefoot")
+  pf <- .band_opt(object, "pagefoot", theme)
   if (!is.null(pf)) {
     knobs$pagefoot <- pf
   }
@@ -1154,11 +1227,22 @@ render_rtf <- function(ard, object, path) {
 #' paper width for the chosen orientation less the left + right margins.
 #' Defaults reproduce the historic letter-landscape constant (11 - 2 = 9.0).
 #' @noRd
-.printable_width_in <- function(object) {
-  paper <- .choice_opt(object, "paper", c("letter", "a4")) %||% "letter"
-  ori <- .choice_opt(object, "orientation", c("landscape", "portrait")) %||%
-    "landscape"
-  m <- .margins_opt(object)
+.printable_width_in <- function(object, theme = list()) {
+  paper <- .choice_opt(
+    object,
+    "paper",
+    c("letter", "a4"),
+    theme,
+    "page.paper"
+  ) %||% "letter"
+  ori <- .choice_opt(
+    object,
+    "orientation",
+    c("landscape", "portrait"),
+    theme,
+    "page.orientation"
+  ) %||% "landscape"
+  m <- .margins_opt(object, theme)
   dims <- .PAPER_IN[[paper]]
   page_w <- if (identical(ori, "landscape")) dims[[2L]] else dims[[1L]]
   max(page_w - m[[2L]] - m[[4L]], 1)

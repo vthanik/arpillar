@@ -12,7 +12,8 @@ object(
   roles = list(),
   filters = list(),
   options = list(),
-  footnotes = character(0)
+  footnotes = character(0),
+  meta = list()
 )
 }
 \arguments{
@@ -36,6 +37,14 @@ names its dataset so a saved report is self-contained.}
 named atomic vectors; names survive round-trip via the shared value codec.}
 
 \item{footnotes}{\emph{Footnote lines.} \verb{<character>: default character(0)}.}
+
+\item{meta}{\emph{Audit-trail block.} \verb{<list>: default list()}. Free-form named
+list stamped by the workspace layer (arframe) with \code{created_at},
+\code{created_by}, \code{modified_at}, \code{modified_by}, and an optional
+\code{reviewed = list(by, at, notes)}. Timestamps are ISO 8601 strings.
+An empty list means "no audit trail yet" (the byte-identical
+pre-meta behavior). Round-trips through JSON via the shared value
+codec.}
 }
 \value{
 \emph{\code{object} S7 object.}

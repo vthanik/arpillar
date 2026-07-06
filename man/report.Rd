@@ -9,7 +9,8 @@ report(
   name = "",
   schema_version = .SCHEMA_VERSION,
   pages = list(),
-  theme = list()
+  theme = list(),
+  meta = list()
 )
 }
 \arguments{
@@ -22,6 +23,9 @@ report(
 \item{pages}{\emph{Ordered pages.} \verb{<list of page>: default list()}.}
 
 \item{theme}{\emph{Theme settings.} \verb{<list>: default list()}.}
+
+\item{meta}{\emph{Audit-trail block.} \verb{<list>: default list()}. Same shape as
+\code{object@meta}; see \code{\link[=object]{object()}} for the fields.}
 }
 \value{
 \emph{\code{report} S7 object.}

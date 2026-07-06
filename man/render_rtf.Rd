@@ -4,7 +4,7 @@
 \alias{render_rtf}
 \title{Render an ARD to a byte-deterministic RTF table (the golden gate)}
 \usage{
-render_rtf(ard, object, path)
+render_rtf(ard, object, path, theme = list())
 }
 \arguments{
 \item{ard}{\emph{The Analysis Results Data.} \verb{<card>: required}. From
@@ -15,6 +15,10 @@ table \code{title}, the display \code{options}, and any \code{footnotes}.}
 
 \item{path}{\emph{Destination RTF path.} \verb{<character(1)>: required}. Must end in
 \code{.rtf}; the parent directory must exist.}
+
+\item{theme}{\emph{Study-level defaults.} \verb{<list>: default }list()``. Passed to
+\code{\link[=render_spec]{render_spec()}} so the emitted RTF picks up Setup's page chrome and
+per-stat display keys.}
 }
 \value{
 \emph{\verb{<character(1)>}.} The \code{path}, invisibly.

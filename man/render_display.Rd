@@ -4,7 +4,7 @@
 \alias{render_display}
 \title{Pivot an ARD into a wide display frame (the display stage)}
 \usage{
-render_display(ard, object)
+render_display(ard, object, theme = list())
 }
 \arguments{
 \item{ard}{\emph{The Analysis Results Data.} \verb{<card>: required}. The long ARD from
@@ -13,6 +13,11 @@ render_display(ard, object)
 \item{object}{\emph{The configured output.} \verb{<object>: required}. Read for its
 \code{roles} (variable labels, summarize order) and \code{options} (precision). Must
 be the same object \code{\link[=build_ard]{build_ard()}} consumed.}
+
+\item{theme}{\emph{Study-level defaults.} \verb{<list>: default }list()``. Setup's
+theme block; consulted by \code{\link[=resolve_option]{resolve_option()}} when the output does not
+set a display option locally. An empty theme falls through to engine
+defaults, byte-identical to the pre-theme render leg.}
 }
 \value{
 \emph{\verb{<data.frame>}.} A wide display frame: a \code{label} stub column plus one

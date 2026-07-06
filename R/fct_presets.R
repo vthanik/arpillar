@@ -22,6 +22,17 @@
   title = "",
   footnotes = character(0)
 ) {
+  # Estimand seed: occurrence outputs (AE tables and co.) are as-treated;
+  # every other generator seeds planned (ITT convention for demographics,
+  # efficacy, and figures). Explicit `options$arm_mode` in a preset always
+  # wins.
+  if (is.null(options$arm_mode)) {
+    options$arm_mode <- if (identical(generator, "occurrence")) {
+      "actual"
+    } else {
+      "planned"
+    }
+  }
   list(
     id = id,
     label = label,
