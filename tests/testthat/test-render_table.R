@@ -427,7 +427,7 @@ test_that("pinned widths are the autofit widths plus the documented slack", {
   obj <- .race_object()
   ard <- build_ard(con, obj)
   disp <- render_display(ard, obj)
-  arms <- setdiff(names(disp), "label")
+  arms <- setdiff(names(disp), c("label", "group", "stat_label", ".page"))
 
   # The spec exactly as render_spec builds it, minus the width pinning.
   unpinned <- tabular::tabular(
@@ -438,16 +438,19 @@ test_that("pinned widths are the autofit widths plus the documented slack", {
   unpinned <- arpillar:::.apply_cols(unpinned, arms)
   unpinned <- tabular::headers(unpinned, "Treatment Group" = arms)
 
-  w0 <- vapply(
-    tabular::as_grid(unpinned)@metadata$cols,
-    function(cs) cs@width,
-    numeric(1)
-  )
-  w1 <- vapply(
-    tabular::as_grid(render_spec(ard, obj))@metadata$cols,
-    function(cs) cs@width,
-    numeric(1)
-  )
+  # The group col_spec width is "auto" (tabular autofits grouped columns);
+  # pinning only applies to the pinnable (numeric-width) columns, so drop
+  # "auto" widths from the slack comparison.
+  .numeric_widths <- function(spec) {
+    w <- vapply(
+      tabular::as_grid(spec)@metadata$cols,
+      function(cs) suppressWarnings(as.numeric(cs@width)),
+      numeric(1)
+    )
+    w[!is.na(w)]
+  }
+  w0 <- .numeric_widths(unpinned)
+  w1 <- .numeric_widths(render_spec(ard, obj))
   expect_equal(w1, w0 + arpillar:::.RTF_WIDTH_SLACK_IN, tolerance = 1e-8)
 })
 
@@ -487,7 +490,7 @@ test_that("a page-overflowing table defers to tabular's shrink, gaining no slack
   # natural geometry (overflow included), not natural + slack.
   ard <- build_ard(con, obj)
   disp <- render_display(ard, obj)
-  arms <- setdiff(names(disp), "label")
+  arms <- setdiff(names(disp), c("label", "group", "stat_label", ".page"))
   unpinned <- tabular::tabular(
     disp,
     titles = arpillar:::.rtf_titles(obj),
@@ -495,11 +498,15 @@ test_that("a page-overflowing table defers to tabular's shrink, gaining no slack
   )
   unpinned <- arpillar:::.apply_cols(unpinned, arms)
   unpinned <- tabular::headers(unpinned, "Treatment Group" = arms)
-  w0 <- suppressWarnings(vapply(
-    tabular::as_grid(unpinned)@metadata$cols,
-    function(cs) cs@width,
-    numeric(1)
-  ))
+  .numeric_widths <- function(spec) {
+    w <- suppressWarnings(vapply(
+      tabular::as_grid(spec)@metadata$cols,
+      function(cs) suppressWarnings(as.numeric(cs@width)),
+      numeric(1)
+    ))
+    w[!is.na(w)]
+  }
+  w0 <- .numeric_widths(unpinned)
   expect_gt(sum(w0), arpillar:::.RTF_PRINTABLE_IN) # the fixture DOES overflow
 
   # Both of tabular's own signals surface through render_rtf -- the
@@ -510,11 +517,7 @@ test_that("a page-overflowing table defers to tabular's shrink, gaining no slack
   expect_length(w, 2L)
   expect_match(w, "exceed the available content width", all = FALSE)
   expect_match(w, "wider than the printable area", all = FALSE)
-  w1 <- suppressWarnings(vapply(
-    tabular::as_grid(suppressWarnings(render_spec(ard, obj)))@metadata$cols,
-    function(cs) cs@width,
-    numeric(1)
-  ))
+  w1 <- suppressWarnings(.numeric_widths(suppressWarnings(render_spec(ard, obj))))
   expect_equal(w1, w0, tolerance = 1e-8)
 })
 
@@ -681,7 +684,13 @@ test_that("pinned widths fit the printable page under the tightest geometry", {
   )
   spec <- render_spec(build_ard(con, obj), obj)
   grid <- tabular::as_grid(spec)
-  widths <- vapply(grid@metadata$cols, function(cs) cs@width, numeric(1))
+  # Drop "auto" (grouped) widths -- they contribute no fixed inches.
+  widths <- vapply(
+    grid@metadata$cols,
+    function(cs) suppressWarnings(as.numeric(cs@width)),
+    numeric(1)
+  )
+  widths <- widths[!is.na(widths)]
   expect_lte(sum(widths), arpillar:::.printable_width_in(obj))
 })
 

@@ -4,7 +4,7 @@
 \alias{render_display}
 \title{Pivot an ARD into a wide display frame (the display stage)}
 \usage{
-render_display(ard, object)
+render_display(ard, object, theme = list())
 }
 \arguments{
 \item{ard}{\emph{The Analysis Results Data.} \verb{<card>: required}. The long ARD from

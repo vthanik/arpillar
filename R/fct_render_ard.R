@@ -113,7 +113,7 @@ build_ard <- function(con, object) {
     return(.build_ard_occurrence(con, object))
   }
 
-  arm <- .arm_var(object)
+  arm <- .arm_var(object, catalog = con)
   items <- .summarize_items(object)
   page_by <- .page_by_opt(object)
   # A variable cannot be a page split AND a summarized row block at once
@@ -153,6 +153,9 @@ build_ard <- function(con, object) {
     data[[arm]] <- "Total"
     ard <- cards::bind_ard(ard, build(data), .quiet = TRUE)
   }
+  # Stamp the resolved arm-column name so render_display sees the same
+  # value without needing catalog access.
+  attr(ard, "arm_var") <- arm
   ard
 }
 
@@ -168,7 +171,8 @@ build_ard <- function(con, object) {
 #' occurrence object has no `"summarize"` role at all).
 #' @noRd
 .build_ard_occurrence <- function(con, object) {
-  arm <- .arm_var(object)
+  arm <- .arm_var(object, catalog = con)
+  pop_arm <- .pop_arm_var(object, catalog = con, fallback = arm)
   hier_items <- .hierarchy_items(object)
   hier_vars <- vapply(hier_items, function(it) it@name, character(1))
   id <- .subject_id_var(object)
@@ -182,8 +186,15 @@ build_ard <- function(con, object) {
   .require_present(needed, names(data), object@dataset)
 
   pop_dataset <- .pop_dataset(object)
-  pop_data <- .collect_filtered(con, pop_dataset, c(id, arm), list())
-  .require_present(c(id, arm), names(pop_data), pop_dataset)
+  pop_data <- .collect_filtered(con, pop_dataset, c(id, pop_arm), list())
+  .require_present(c(id, pop_arm), names(pop_data), pop_dataset)
+  # Event and pop can name arm differently (e.g. ADAE.TRTA + ADSL.TRT01A
+  # under estimand = actual). cards needs one arm column name; rename the
+  # pop column to match the analysis arm.
+  if (!identical(arm, pop_arm)) {
+    pop_data[[arm]] <- pop_data[[pop_arm]]
+    pop_data[[pop_arm]] <- NULL
+  }
 
   ard <- .ard_occurrence(data, hier_vars, arm, pop_data, id)
   if (isTRUE(object@options$total)) {
@@ -197,7 +208,26 @@ build_ard <- function(con, object) {
       .quiet = TRUE
     )
   }
+  attr(ard, "arm_var") <- arm
   ard
+}
+
+#' The subject-level denominator arm column: `options$pop_arm` override, else
+#' `resolve_arm(role = "pop")` when the output declares an estimand, else
+#' `fallback` (the analysis arm -- historic behavior).
+#' @noRd
+.pop_arm_var <- function(object, catalog = NULL, fallback = NULL) {
+  ovr <- object@options$pop_arm
+  if (.usable(ovr)) {
+    return(as.character(ovr)[[1L]])
+  }
+  if (!is.null(catalog) && .usable(object@options$arm_mode)) {
+    v <- resolve_arm(object, catalog, role = "pop")
+    if (.usable(v)) {
+      return(v)
+    }
+  }
+  fallback
 }
 
 # ---- type legs ------------------------------------------------------------
@@ -347,9 +377,31 @@ build_ard <- function(con, object) {
 
 #' The single treatment/group arm variable, or abort.
 #'
-#' Accepts a slot named "treatment" or "group"; requires exactly one item.
+#' Three-tier resolution:
+#'   1. `options$arm` -- an explicit raw override wins.
+#'   2. `resolve_arm(object, catalog)` when `catalog` is available and the
+#'      output declares an estimand (`options$arm_mode`) -- CDISC rule table
+#'      picks the column name from dataset kind x mode.
+#'   3. Treatment-role fallback -- the slot's first item name. This is what
+#'      arpillar has always returned; it stays authoritative when nothing
+#'      upstream has an opinion.
+#'
+#' `catalog = NULL` skips (2) and falls to (3) -- render_display path.
+#' `build_ard` passes `con` so its arm var reflects the estimand; the
+#' resolved value is then stamped on the returned ARD (`attr(ard, "arm_var")`)
+#' so render_display sees the same column name without needing catalog.
 #' @noRd
-.arm_var <- function(object) {
+.arm_var <- function(object, catalog = NULL) {
+  ovr <- object@options$arm
+  if (.usable(ovr)) {
+    return(as.character(ovr)[[1L]])
+  }
+  if (!is.null(catalog) && .usable(object@options$arm_mode)) {
+    v <- resolve_arm(object, catalog)
+    if (.usable(v)) {
+      return(v)
+    }
+  }
   r <- .find_role(object, c("treatment", "group"))
   if (is.null(r)) {
     cli::cli_abort(
@@ -454,12 +506,13 @@ build_ard <- function(con, object) {
   pop
 }
 
-#' The subject-id column for an occurrence output; defaults to "USUBJID".
+#' The subject-id column for an occurrence output; per-output override,
+#' else the hardcoded CDISC default (`USUBJID` via `.cdisc()`).
 #' @noRd
 .subject_id_var <- function(object) {
   id <- object@options$subject_id
   if (is.null(id) || length(id) != 1L || is.na(id) || !nzchar(id)) {
-    return("USUBJID")
+    return(.cdisc("subject_id"))
   }
   id
 }

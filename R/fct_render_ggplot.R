@@ -165,7 +165,7 @@ NULL
 #' @seealso [render_figure_rtf()] for the paper render of the same ggplot;
 #'   [build_ard()] for the table leg of the seam.
 #' @export
-render_ggplot <- function(con, object) {
+render_ggplot <- function(con, object, theme = list()) {
   .check_catalog(con)
   .check_object(object)
 
@@ -179,12 +179,12 @@ render_ggplot <- function(con, object) {
     roles <- .figure_roles(object)
     return(switch(
       object@type,
-      line = .gg_line(con, object, roles),
-      box = .gg_box(con, object, roles)
+      line = .gg_line(con, object, roles, theme),
+      box = .gg_box(con, object, roles, theme)
     ))
   }
   if (identical(object@type, "km")) {
-    return(.gg_km(con, object))
+    return(.gg_km(con, object, theme))
   }
   cli::cli_abort(
     c(
@@ -201,13 +201,13 @@ render_ggplot <- function(con, object) {
 
 #' The mean +/- interval line plot: aggregate in DuckDB, interval in R.
 #' @noRd
-.gg_line <- function(con, object, roles) {
+.gg_line <- function(con, object, roles, theme = list()) {
   agg <- .agg_mean(con, object, roles)
   agg$x <- .discrete_x(agg$x, object)
   agg <- .add_interval(
     agg,
-    .fig_opt(object, "error_type"),
-    .fig_opt(object, "ci_level")
+    .fig_opt(object, "error_type", theme),
+    .fig_opt(object, "ci_level", theme)
   )
 
   ggplot2::ggplot(
@@ -226,7 +226,7 @@ render_ggplot <- function(con, object) {
     ) +
     ggplot2::geom_line(na.rm = TRUE) +
     ggplot2::geom_point(size = 2, na.rm = TRUE) +
-    .gg_chrome(object, roles)
+    .gg_chrome(object, roles, theme = theme)
 }
 
 #' The pushed-down per-cell aggregate: AVG / STDDEV_SAMP / COUNT by x, group.
@@ -304,7 +304,7 @@ render_ggplot <- function(con, object) {
 
 #' The grouped box plot: raw (x, y, group) rows, ggplot computes the stats.
 #' @noRd
-.gg_box <- function(con, object, roles) {
+.gg_box <- function(con, object, roles, theme = list()) {
   raw <- .project_raw(con, object, roles)
   raw$x <- .discrete_x(raw$x, object)
   raw$group <- as.character(raw$group)
@@ -318,7 +318,7 @@ render_ggplot <- function(con, object) {
       outlier.size = 0.8,
       na.rm = TRUE
     )
-  if (isTRUE(.fig_opt(object, "mean_diamond"))) {
+  if (isTRUE(.fig_opt(object, "mean_diamond", theme))) {
     p <- p +
       ggplot2::stat_summary(
         fun = mean,
@@ -332,7 +332,7 @@ render_ggplot <- function(con, object) {
         show.legend = FALSE
       )
   }
-  p + .gg_chrome(object, roles, fill = TRUE)
+  p + .gg_chrome(object, roles, fill = TRUE, theme = theme)
 }
 
 #' Project the three raw plot columns (filtered), renamed x / y / group.
@@ -380,11 +380,11 @@ render_ggplot <- function(con, object) {
 #' labels come from `options$x_label` / `options$y_label`, else the x / y role
 #' item labels, else the variable names.
 #' @noRd
-.gg_chrome <- function(object, roles, fill = FALSE) {
+.gg_chrome <- function(object, roles, fill = FALSE, theme = list()) {
   scale <- if (fill) {
-    ggplot2::scale_fill_brewer(palette = .fig_opt(object, "palette"))
+    ggplot2::scale_fill_brewer(palette = .fig_opt(object, "palette", theme))
   } else {
-    ggplot2::scale_colour_brewer(palette = .fig_opt(object, "palette"))
+    ggplot2::scale_colour_brewer(palette = .fig_opt(object, "palette", theme))
   }
   group_lab <- if (fill) {
     list(fill = roles$group_label)
@@ -404,7 +404,7 @@ render_ggplot <- function(con, object) {
     do.call(ggplot2::labs, labs),
     ggplot2::theme_minimal(base_size = 11),
     ggplot2::theme(
-      legend.position = .fig_opt(object, "legend_position"),
+      legend.position = .fig_opt(object, "legend_position", theme),
       panel.grid.minor = ggplot2::element_blank()
     )
   )
@@ -484,18 +484,23 @@ render_ggplot <- function(con, object) {
 #' @seealso [render_ggplot()] for the screen render this reuses; [render_rtf()]
 #'   for the table leg.
 #' @export
-render_figure_rtf <- function(con, object, path) {
+render_figure_rtf <- function(con, object, path, theme = list()) {
   .check_catalog(con)
   .check_object(object)
   .check_rtf_path(path)
 
   # The round-trip: build the plot ONCE, then pipe it to paper. No second plot.
-  plot <- render_ggplot(con, object)
+  plot <- render_ggplot(con, object, theme)
   fig <- tabular::figure(
     plot,
     titles = .rtf_titles(object, placeholder = NULL),
     footnotes = .fig_footnotes(object)
   )
+  # Study-inherited page chrome (orientation, margins, running header/footer)
+  # applies to figures too. `.apply_preset()` returns the spec unchanged when
+  # theme + options carry no knobs -- byte-safe for the existing figure-rtf
+  # tests (which set no chrome).
+  fig <- .apply_preset(fig, object, theme)
   tabular::emit(fig, path, format = "rtf")
   invisible(path)
 }
@@ -567,13 +572,18 @@ render_figure_rtf <- function(con, object, path) {
 
 # ---- small helpers --------------------------------------------------------
 
-#' A figure option, falling back to the documented default.
+#' A figure option: object override wins; else theme `styling.<key>` for
+#' the study-inherited keys (`palette`, `ci_level`); else the documented
+#' `.FIG_DEFAULTS[[key]]`.
 #' @noRd
-.fig_opt <- function(object, key) {
-  v <- object@options[[key]]
-  if (is.null(v)) {
-    return(.FIG_DEFAULTS[[key]])
-  }
+.fig_opt <- function(object, key, theme = list()) {
+  theme_path <- switch(
+    key,
+    palette  = "styling.palette",
+    ci_level = "styling.ci_level",
+    ""
+  )
+  v <- resolve_option(object, theme, key, theme_path, .FIG_DEFAULTS[[key]])
   v
 }
 

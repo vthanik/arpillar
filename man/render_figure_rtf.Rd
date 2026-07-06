@@ -4,7 +4,7 @@
 \alias{render_figure_rtf}
 \title{Render a figure to RTF through 'tabular' (the paper rasterizer)}
 \usage{
-render_figure_rtf(con, object, path)
+render_figure_rtf(con, object, path, theme = list())
 }
 \arguments{
 \item{con}{\emph{The catalog.} \verb{<catalog>: required}. From \code{\link[=engine_open]{engine_open()}}.}

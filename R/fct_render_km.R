@@ -27,15 +27,15 @@
 #' 'patchwork' and returns the `patchwork`; otherwise returns the bare curve
 #' ggplot.
 #' @noRd
-.gg_km <- function(con, object) {
+.gg_km <- function(con, object, theme = list()) {
   roles <- .km_roles(object)
   raw <- .project_km(con, object, roles)
-  fit <- .km_fit(raw, .fig_opt(object, "event_value"))
+  fit <- .km_fit(raw, .fig_opt(object, "event_value", theme))
 
   steps <- .km_steps(fit)
-  curve <- .gg_km_curve(steps, object, roles)
+  curve <- .gg_km_curve(steps, object, roles, theme)
 
-  if (!isTRUE(.fig_opt(object, "risk_table"))) {
+  if (!isTRUE(.fig_opt(object, "risk_table", theme))) {
     return(curve)
   }
   breaks <- .km_breaks(steps, object)
@@ -214,7 +214,7 @@
 
 #' The survival step curve: geom_step per stratum, optional censor + CI.
 #' @noRd
-.gg_km_curve <- function(steps, object, roles) {
+.gg_km_curve <- function(steps, object, roles, theme = list()) {
   steps$strata <- factor(steps$strata, levels = unique(steps$strata))
 
   p <- ggplot2::ggplot(
@@ -226,7 +226,7 @@
       group = .data$strata
     )
   )
-  if (isTRUE(.fig_opt(object, "ci"))) {
+  if (isTRUE(.fig_opt(object, "ci", theme))) {
     p <- p +
       ggplot2::geom_step(
         ggplot2::aes(y = .data$lower),
@@ -242,7 +242,7 @@
       )
   }
   p <- p + ggplot2::geom_step(na.rm = TRUE)
-  if (isTRUE(.fig_opt(object, "censor_marks"))) {
+  if (isTRUE(.fig_opt(object, "censor_marks", theme))) {
     p <- p +
       ggplot2::geom_point(
         data = steps[steps$n.censor > 0L, , drop = FALSE],
@@ -254,7 +254,7 @@
   }
   p +
     ggplot2::coord_cartesian(ylim = c(0, 1)) +
-    .gg_km_chrome(object, roles)
+    .gg_km_chrome(object, roles, theme)
 }
 
 #' The at-risk companion table: n.risk as a text grid, arms as rows.
@@ -300,9 +300,9 @@
 #' else the time role label; the y label from `options$y_label` else
 #' "Survival probability".
 #' @noRd
-.gg_km_chrome <- function(object, roles) {
+.gg_km_chrome <- function(object, roles, theme = list()) {
   list(
-    ggplot2::scale_colour_brewer(palette = .fig_opt(object, "palette")),
+    ggplot2::scale_colour_brewer(palette = .fig_opt(object, "palette", theme)),
     ggplot2::labs(
       x = .axis_label(object, "x_label", roles$time_label),
       y = .axis_label(object, "y_label", "Survival probability"),
@@ -311,7 +311,7 @@
     ),
     ggplot2::theme_minimal(base_size = 11),
     ggplot2::theme(
-      legend.position = .fig_opt(object, "legend_position"),
+      legend.position = .fig_opt(object, "legend_position", theme),
       panel.grid.minor = ggplot2::element_blank()
     )
   )

@@ -4,7 +4,7 @@
 \alias{render_rtf}
 \title{Render an ARD to a byte-deterministic RTF table (the golden gate)}
 \usage{
-render_rtf(ard, object, path)
+render_rtf(ard, object, path, theme = list())
 }
 \arguments{
 \item{ard}{\emph{The Analysis Results Data.} \verb{<card>: required}. From

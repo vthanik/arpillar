@@ -4,7 +4,7 @@
 \alias{render_ggplot}
 \title{Render a figure object to a ggplot (the screen rasterizer)}
 \usage{
-render_ggplot(con, object)
+render_ggplot(con, object, theme = list())
 }
 \arguments{
 \item{con}{\emph{The catalog.} \verb{<catalog>: required}. From \code{\link[=engine_open]{engine_open()}}.}

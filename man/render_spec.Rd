@@ -4,7 +4,7 @@
 \alias{render_spec}
 \title{Build the 'tabular' spec for an ARD (the screen == paper seam)}
 \usage{
-render_spec(ard, object)
+render_spec(ard, object, theme = list())
 }
 \arguments{
 \item{ard}{\emph{The Analysis Results Data.} \verb{<card>: required}. From
