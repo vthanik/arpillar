@@ -164,7 +164,7 @@ render_display <- function(ard, object, theme = list()) {
   # Mirror build_ard(): the page-by variable has no row block of its own.
   items <- .drop_page_by_item(.summarize_items(object), pb)
   decimals <- .decimals_opt(object, theme)
-  stats <- .stats_opt(object)
+  stats <- .stats_opt(object, theme)
 
   # Build the row blocks in summarize order, then rbind into one frame.
   # Each block emits (group, stat_label, <arm cells>) rows; tabular's
@@ -242,7 +242,7 @@ render_display <- function(ard, object, theme = list()) {
   if (it@role_type == "measure") {
     return(.measure_block(d, it, arms, decimals, stats))
   }
-  .category_block(d, it, arms)
+  .category_block(d, it, arms, decimals)
 }
 
 #' A measure block: `options$stats`-selected statistic rows (default
@@ -257,7 +257,7 @@ render_display <- function(ard, object, theme = list()) {
     cells <- vapply(
       arms,
       function(a) {
-        .fmt_measure_cell(vd, a, spec$parts, decimals)
+        .fmt_measure_cell(vd, a, spec$parts, decimals, it@name)
       },
       character(1)
     )
@@ -272,15 +272,20 @@ render_display <- function(ard, object, theme = list()) {
 #' metadata (order / include / display-as / expected zero rows); with no
 #' metadata this is the historic ARD appearance order.
 #' @noRd
-.category_block <- function(d, it, arms) {
+.category_block <- function(d, it, arms, decimals = NULL) {
   vd <- d[d$variable == it@name, ]
   lv <- .resolve_levels(.level_order(vd), it@levels)
   group_lab <- paste0(.item_label(it), ", n (%)")
+  # Percentage dp: theme$decimals$pct (Setup > Decimals), else 1 dp.
+  pct_dp <- suppressWarnings(as.integer(decimals$per$pct))
+  if (length(pct_dp) != 1L || is.na(pct_dp)) {
+    pct_dp <- 1L
+  }
   rows <- lapply(seq_along(lv$values), function(j) {
     cells <- vapply(
       arms,
       function(a) {
-        .fmt_count_cell(vd, a, lv$values[[j]])
+        .fmt_count_cell(vd, a, lv$values[[j]], pct_dp)
       },
       character(1)
     )
@@ -540,11 +545,11 @@ render_display <- function(ard, object, theme = list()) {
 #' "lo, hi". An absent stat renders "NA" so a mis-keyed ARD is visible, never
 #' silently blank.
 #' @noRd
-.fmt_measure_cell <- function(vd, arm, parts, decimals) {
+.fmt_measure_cell <- function(vd, arm, parts, decimals, variable = NULL) {
   vals <- vapply(
     parts,
     function(p) {
-      .num_precision(.stat_value(vd, arm, p), .stat_decimals(p, decimals))
+      .num_precision(.stat_value(vd, arm, p), .stat_dp(p, variable, decimals))
     },
     character(1)
   )
@@ -562,11 +567,15 @@ render_display <- function(ard, object, theme = list()) {
 #'
 #' A level absent from an arm (never observed there) counts as zero: "0 (0.0)".
 #' @noRd
-.fmt_count_cell <- function(vd, arm, level) {
+.fmt_count_cell <- function(vd, arm, level, pct_dp = 1L) {
   n <- .stat_value_level(vd, arm, level, "n")
   p <- .stat_value_level(vd, arm, level, "p")
   n_txt <- if (is.na(n)) "0" else .num_precision(n, 0L)
-  p_txt <- if (is.na(p)) .num_precision(0, 1L) else .num_precision(p * 100, 1L)
+  p_txt <- if (is.na(p)) {
+    .num_precision(0, pct_dp)
+  } else {
+    .num_precision(p * 100, pct_dp)
+  }
   paste0(n_txt, " (", p_txt, ")")
 }
 
@@ -738,50 +747,158 @@ render_display <- function(ard, object, theme = list()) {
   if (nzchar(it@label)) it@label else it@name
 }
 
-#' The per-stat decimal count for a measure statistic.
-#'
-#' Count (`N`) is an integer; `sd` gets `d + 1`; everything else gets the base
-#' `d`. A percentage is handled in `.fmt_count_cell` (always 1 dp).
+# Map an engine measure `stat_name` to its per-stat field in theme$decimals.
+.STAT_TO_DEC <- c(
+  N = "n",
+  mean = "mean",
+  sd = "sd",
+  median = "median",
+  min = "min",
+  max = "max"
+)
+
+#' The engine base derivation for one stat off a base precision `d`:
+#' `N` -> 0, `sd` -> `d + 1`, everything else -> `d`. This is the pre-granular
+#' rule; keeping it verbatim is what preserves the byte-golden.
 #' @noRd
-.stat_decimals <- function(stat_name, d) {
-  if (stat_name == "N") {
+.derive_dp <- function(stat_name, d) {
+  if (identical(stat_name, "N")) {
     return(0L)
   }
-  if (stat_name == "sd") {
+  if (identical(stat_name, "sd")) {
     return(d + 1L)
   }
   d
 }
 
-#' The base decimal precision `d` -- object override, else theme
-#' `decimals.d`, else `.DECIMALS_DEFAULT`.
+#' The decimal count for one measure statistic of one variable.
+#'
+#' Resolution, most specific first:
+#'   1. Per-VARIABLE base `theme$decimals[["V|<var>"]]` / `[["P|<var>"]]` (Setup
+#'      > Decimals by variable): that variable's own base drives the derivation
+#'      (`.derive_dp`), so it wins over a study-wide per-stat rule.
+#'   2. Per-STAT absolute `theme$decimals$<field>` (n/mean/sd/median/min/max):
+#'      a study-wide fixed dp for that statistic.
+#'   3. The study/output base `dec$base` through `.derive_dp`.
+#' Empty granular map -> step 3 alone, byte-identical to the pre-granular leg.
+#' A percentage's dp is handled in `.fmt_count_cell` (theme$decimals$pct).
+#' @noRd
+.stat_dp <- function(stat_name, variable, dec) {
+  if (!is.null(variable)) {
+    vk <- dec$by_var[[paste0("V|", variable)]] %||%
+      dec$by_var[[paste0("P|", variable)]]
+    vi <- suppressWarnings(as.integer(vk))
+    if (length(vi) == 1L && !is.na(vi)) {
+      return(.derive_dp(stat_name, vi))
+    }
+  }
+  field <- unname(.STAT_TO_DEC[stat_name])
+  if (!is.na(field)) {
+    a <- suppressWarnings(as.integer(dec$per[[field]]))
+    if (length(a) == 1L && !is.na(a)) {
+      return(a)
+    }
+  }
+  .derive_dp(stat_name, dec$base)
+}
+
+#' The resolved decimals context: a base precision plus the granular study
+#' overrides (Setup > Decimals).
+#'
+#' Returns `list(base, per, by_var)`: `base` is the per-output / study base
+#' `d` (object `options$decimals`, else `theme$decimals$d`, else
+#' `.DECIMALS_DEFAULT`); `per` is the per-stat absolute map
+#' (n/pct/mean/sd/median/min/max) off `theme$decimals`; `by_var` is the
+#' per-variable / per-parameter base map (`V|<col>` / `P|<param>` keys).
+#' `.stat_dp()` and `.fmt_count_cell()` consume these. An absent granular map
+#' leaves `per`/`by_var` empty, so the render falls through to the base
+#' derivation, byte-identical to the pre-granular leg.
 #' @noRd
 .decimals_opt <- function(object, theme = list()) {
   d <- resolve_option(object, theme, "decimals", "decimals.d", NULL)
-  if (is.null(d) || length(d) != 1L || is.na(d)) {
-    return(.DECIMALS_DEFAULT)
+  base <- if (is.null(d) || length(d) != 1L || is.na(d)) {
+    .DECIMALS_DEFAULT
+  } else {
+    as.integer(d)
   }
-  as.integer(d)
+  dec <- .theme_at(theme, "decimals")
+  if (!is.list(dec)) {
+    dec <- list()
+  }
+  per <- dec[intersect(
+    names(dec),
+    c("n", "pct", "mean", "sd", "median", "min", "max")
+  )]
+  by_var <- dec[grepl("^[VP]\\|", names(dec))]
+  list(base = base, per = per, by_var = by_var)
 }
 
-#' The measure statistic rows `options$stats` selects, in the option's own
-#' order. Unknown labels are dropped silently; NULL / empty / all-unknown
-#' falls back to the full default block (the forgiving shape
-#' `.hier_sort_opt` set the precedent for -- a display option never aborts a
-#' render).
+# Map arframe's continuous stat ATOMS (the Setup > Summaries vocabulary) to
+# the engine `stat_name`s the ARD carries. Only the RENAMES are listed;
+# mean/sd/median/min/max map to themselves via the identity passthrough.
+# Atoms beyond what `build_ard()` computes (se, cv, geomean, extra
+# percentiles, ...) pass through verbatim and resolve to NA in a cell until
+# the ARD is extended to compute them.
+.ATOM_TO_STAT <- c(
+  n = "N",
+  q1 = "p25",
+  q3 = "p75"
+)
+
+#' Convert study continuous ROWS (`list(label, stats = <atoms>)`, the Setup
+#' vocabulary) to the engine's measure-row shape (`list(label, parts =
+#' <stat_name>)`). Atom -> `stat_name` via `.ATOM_TO_STAT` (identity for the
+#' shared names).
 #' @noRd
-.stats_opt <- function(object) {
+.rows_to_measure <- function(rows) {
+  lapply(rows, function(r) {
+    atoms <- as.character(r$stats %||% r$parts)
+    mapped <- unname(.ATOM_TO_STAT[atoms])
+    parts <- ifelse(is.na(mapped), atoms, mapped)
+    list(
+      label = as.character(r$label %||% paste(atoms, collapse = ", ")),
+      parts = parts
+    )
+  })
+}
+
+#' Is `rows` a usable study continuous-row list (each entry a list naming its
+#' stat atoms in `stats`/`parts`)?
+#' @noRd
+.usable_rows <- function(rows) {
+  is.list(rows) &&
+    length(rows) > 0L &&
+    all(vapply(
+      rows,
+      function(r) is.list(r) && !is.null(r$stats %||% r$parts),
+      logical(1)
+    ))
+}
+
+#' The measure statistic rows to render, resolved study-first.
+#'
+#' The row SET (labels + which ARD stats each row combines) comes from
+#' `theme$summaries$continuous` (Setup > Summaries) when populated, else the
+#' engine default block `.MEASURE_ROWS`. A per-output `options$stats` then
+#' SELECTS a subset by label, in its own order (unknown labels dropped
+#' silently; empty / all-unknown keeps the full set -- a display option never
+#' aborts a render). Empty theme + no `options$stats` -> `.MEASURE_ROWS`,
+#' byte-identical to the pre-theme leg (`test-golden_strip.R`).
+#' @noRd
+.stats_opt <- function(object, theme = list()) {
+  study <- .theme_at(theme, "summaries.continuous")
+  base <- if (.usable_rows(study)) .rows_to_measure(study) else .MEASURE_ROWS
   sel <- object@options$stats
   if (is.null(sel)) {
-    return(.MEASURE_ROWS)
+    return(base)
   }
-  labels <- vapply(.MEASURE_ROWS, `[[`, "", "label")
+  labels <- vapply(base, `[[`, "", "label")
   idx <- match(as.character(sel), labels)
   idx <- idx[!is.na(idx)]
   if (length(idx) == 0L) {
-    return(.MEASURE_ROWS)
+    return(base)
   }
-  .MEASURE_ROWS[idx]
+  base[idx]
 }
 
 # ---- render_spec -----------------------------------------------------------
@@ -890,7 +1007,7 @@ render_spec <- function(ard, object, theme = list()) {
   spec <- .apply_cols(
     spec,
     arms,
-    .header_n_labels(d, object, arms),
+    .header_n_labels(d, object, arms, theme),
     object,
     theme
   )
@@ -1450,16 +1567,27 @@ render_rtf <- function(ard, object, path, theme = list()) {
 #' neither is in play; an arm whose N is unknown keeps its single-line
 #' label (forgiving).
 #' @noRd
-.header_n_labels <- function(d, object, arms) {
+.header_n_labels <- function(d, object, arms, theme = list()) {
   meta <- .arm_item_levels(object)
-  # `header_n` is the pooled second-line Big N in the column header. When
-  # `page_by` is on, `.apply_subgroup()` puts a per-subgroup (N=x) row
-  # under each banner (the source of truth for that page); a pooled second
-  # line here would double up (and mislead: the pooled N is the MAX across
-  # subgroup levels, not either subgroup's own N). Skip the template read
-  # in that case -- the arm-recode labels still resolve from `meta`.
-  tpl <- if (is.null(.page_by_opt(object))) {
-    .chr1_opt(object, "header_n")
+  # `header_n` is the pooled second-line Big N in the column header, the
+  # `(N={n})` template. Study-level (Setup > Summaries): `arm.header_n_format`
+  # supplies the template and `arm.show_header_n` gates it, each overridable
+  # per output. Empty theme + no options -> NULL (no N line), byte-identical
+  # to the pre-theme leg. When `page_by` is on, `.apply_subgroup()` puts a
+  # per-subgroup (N=x) row under each banner (the source of truth for that
+  # page); a pooled second line here would double up (and mislead: the pooled
+  # N is the MAX across subgroup levels, not either subgroup's own N). Skip
+  # the template read in that case -- the arm-recode labels still resolve
+  # from `meta`.
+  show_n <- resolve_option(
+    object,
+    theme,
+    "show_header_n",
+    "arm.show_header_n",
+    TRUE
+  )
+  tpl <- if (!isFALSE(show_n) && is.null(.page_by_opt(object))) {
+    .chr1_opt(object, "header_n", theme, "arm.header_n_format")
   } else {
     NULL
   }
