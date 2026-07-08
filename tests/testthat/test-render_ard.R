@@ -231,3 +231,48 @@ test_that("a bad object aborts with class arpillar_error_input", {
   # A non-object argument.
   expect_error(build_ard(con, list()), class = "arpillar_error_input")
 })
+
+test_that("build_ard computes the extended continuous vocabulary correctly", {
+  dir <- withr::local_tempdir()
+  pq <- .write_adsl(dir)
+  con <- engine_open()
+  withr::defer(engine_close(con))
+  register_dataset(con, "ADSL", pq)
+
+  d <- as.data.frame(build_ard(con, .summary_object()))
+  a <- d[
+    vapply(
+      d$group1_level,
+      function(v) identical(as.character(v[[1L]]), "A"),
+      logical(1)
+    ),
+  ]
+  pick <- function(s) {
+    as.numeric(a$stat[a$variable == "AGE" & a$stat_name == s][[1L]])
+  }
+
+  # Arm A AGE is c(30, NA, 55, 44): every extended atom is non-missing based
+  # (na.rm), denominators use the non-missing n = 3. Pin each engine value
+  # against the textbook formula on the SAME vector -- proves the atom is now
+  # LIVE and numerically correct, not the silent NA of the pre-extension leg.
+  x <- c(30, 55, 44)
+  expect_equal(pick("sum"), sum(x))
+  expect_equal(pick("var"), stats::var(x))
+  expect_equal(pick("se"), stats::sd(x) / sqrt(length(x)))
+  expect_equal(pick("cv"), 100 * stats::sd(x) / mean(x))
+  expect_equal(
+    pick("iqr"),
+    unname(diff(stats::quantile(x, c(0.25, 0.75), type = 2)))
+  )
+  expect_equal(pick("p90"), unname(stats::quantile(x, 0.90, type = 2)))
+  expect_equal(pick("geomean"), exp(mean(log(x))))
+  expect_equal(pick("geocv"), 100 * sqrt(exp(stats::sd(log(x))^2) - 1))
+  tc <- stats::qt(0.975, length(x) - 1L)
+  expect_equal(pick("lclm"), mean(x) - tc * stats::sd(x) / sqrt(length(x)))
+  expect_equal(pick("uclm"), mean(x) + tc * stats::sd(x) / sqrt(length(x)))
+
+  # The default eight remain (subset check -- adding atoms must not drop any).
+  expect_true(all(
+    c("N", "mean", "sd", "median", "p25", "p75", "min", "max") %in% a$stat_name
+  ))
+})

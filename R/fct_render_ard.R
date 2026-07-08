@@ -360,13 +360,23 @@ build_ard <- function(con, object, theme = list()) {
 
 #' An `ard_summary` inner quosure over one measure variable.
 #'
-#' Uses the package default continuous stat set (N, mean, sd, median, p25, p75,
-#' min, max) via `continuous_summary_fns()`; the display stage selects which to
-#' show. `na.rm` is implicit in the cards defaults. The variable name is inlined
-#' so the quosure carries no free symbol.
+#' Computes cards' default continuous set (N, mean, sd, median, p25, p75, min,
+#' max) PLUS arframe's extended vocabulary (`.cont_extra_fns()`: se/cv/var/iqr/
+#' sum/p1..p99/lclm/uclm and the geometric PK family); the display stage selects
+#' which to show. The default eight come from `continuous_summary_fns()`
+#' verbatim, so an unchanged output's ARD -- hence its render -- is byte-
+#' identical to the pre-extension leg (test-golden_strip.R). The extras are
+#' inlined as closure OBJECTS via `!!` (not a name reference), so they survive
+#' `ard_stack()`'s capture-and-rerun without needing to resolve a symbol in
+#' cards' evaluation frame. The variable name is inlined too, so the quosure
+#' carries no free symbol.
 #' @noRd
 .summary_call <- function(it) {
-  rlang::quo(cards::ard_summary(variables = !!it@name))
+  fns <- c(cards::continuous_summary_fns(), .cont_extra_fns())
+  rlang::quo(cards::ard_summary(
+    variables = !!it@name,
+    statistic = cards::everything() ~ !!fns
+  ))
 }
 
 #' An `ard_tabulate` inner quosure over one category variable, POPULATION-N based.

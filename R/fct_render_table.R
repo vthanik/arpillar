@@ -546,6 +546,11 @@ render_display <- function(ard, object, theme = list()) {
 #' silently blank.
 #' @noRd
 .fmt_measure_cell <- function(vd, arm, parts, decimals, variable = NULL) {
+  # Defensive: a stat-less spec renders an empty cell rather than indexing an
+  # empty vector (`.rows_to_measure` already drops such rows upstream).
+  if (length(parts) == 0L) {
+    return("")
+  }
   vals <- vapply(
     parts,
     function(p) {
@@ -774,9 +779,9 @@ render_display <- function(ard, object, theme = list()) {
 #' The decimal count for one measure statistic of one variable.
 #'
 #' Resolution, most specific first:
-#'   1. Per-VARIABLE base `theme$decimals[["V|<var>"]]` / `[["P|<var>"]]` (Setup
-#'      > Decimals by variable): that variable's own base drives the derivation
-#'      (`.derive_dp`), so it wins over a study-wide per-stat rule.
+#'   1. Per-VARIABLE base `theme$decimals[["V|<var>"]]` / `[["P|<var>"]]` (the
+#'      Setup Decimals-by-variable table): that variable's own base drives the
+#'      derivation (`.derive_dp`), so it wins over a study-wide per-stat rule.
 #'   2. Per-STAT absolute `theme$decimals$<field>` (n/mean/sd/median/min/max):
 #'      a study-wide fixed dp for that statistic.
 #'   3. The study/output base `dec$base` through `.derive_dp`.
@@ -802,6 +807,41 @@ render_display <- function(ard, object, theme = list()) {
   .derive_dp(stat_name, dec$base)
 }
 
+#' Flatten arframe's "decimals by variable" register (`theme$decimals_by`, the
+#' Setup > Summaries table) into the flat `V|<col>` / `P|<param>` -> integer-dp
+#' map that `.stat_dp()` keys on.
+#'
+#' Each rule is `list(names = c("V|AGE", "P|WEIGHTBL"), dp)` sharing one dp
+#' across its already-encoded names; a later rule wins a key collision. A
+#' malformed rule (no `names`, or a non-integer `dp`) is skipped, never an
+#' abort -- a display register must not break a render. Empty register ->
+#' empty map, so the render stays byte-identical to the pre-wiring leg.
+#'
+#' ponytail: reads the stored `names` shape only; a truly-legacy single-`name`
+#' rule isn't re-encoded here -- arframe migrates `name` -> `names` on any edit.
+#' @noRd
+.flatten_decimals_by <- function(theme) {
+  rules <- .theme_at(theme, "decimals_by")
+  if (!is.list(rules) || length(rules) == 0L) {
+    return(list())
+  }
+  out <- list()
+  for (rl in rules) {
+    if (!is.list(rl)) {
+      next
+    }
+    nms <- as.character(rl$names %||% character(0))
+    dp <- suppressWarnings(as.integer(rl$dp))
+    if (length(nms) == 0L || length(dp) != 1L || is.na(dp)) {
+      next
+    }
+    for (nm in nms) {
+      out[[nm]] <- dp
+    }
+  }
+  out
+}
+
 #' The resolved decimals context: a base precision plus the granular study
 #' overrides (Setup > Decimals).
 #'
@@ -809,10 +849,12 @@ render_display <- function(ard, object, theme = list()) {
 #' `d` (object `options$decimals`, else `theme$decimals$d`, else
 #' `.DECIMALS_DEFAULT`); `per` is the per-stat absolute map
 #' (n/pct/mean/sd/median/min/max) off `theme$decimals`; `by_var` is the
-#' per-variable / per-parameter base map (`V|<col>` / `P|<param>` keys).
-#' `.stat_dp()` and `.fmt_count_cell()` consume these. An absent granular map
-#' leaves `per`/`by_var` empty, so the render falls through to the base
-#' derivation, byte-identical to the pre-granular leg.
+#' per-variable / per-parameter base map (`V|<col>` / `P|<param>` keys),
+#' merged from the arframe Setup register `theme$decimals_by` (the live write
+#' path, `.flatten_decimals_by()`) over any legacy `V|`/`P|` keys carried
+#' inline on `theme$decimals`. `.stat_dp()` and `.fmt_count_cell()` consume
+#' these. An absent granular map leaves `per`/`by_var` empty, so the render
+#' falls through to the base derivation, byte-identical to the pre-granular leg.
 #' @noRd
 .decimals_opt <- function(object, theme = list()) {
   d <- resolve_option(object, theme, "decimals", "decimals.d", NULL)
@@ -829,20 +871,88 @@ render_display <- function(ard, object, theme = list()) {
     names(dec),
     c("n", "pct", "mean", "sd", "median", "min", "max")
   )]
-  by_var <- dec[grepl("^[VP]\\|", names(dec))]
+  by_var <- utils::modifyList(
+    dec[grepl("^[VP]\\|", names(dec))],
+    .flatten_decimals_by(theme)
+  )
   list(base = base, per = per, by_var = by_var)
 }
 
+#' The extended continuous-statistic functions -- arframe's Setup > Summaries
+#' vocabulary beyond cards' default eight.
+#'
+#' Spliced onto `cards::continuous_summary_fns()` in `.summary_call()` so the
+#' ARD carries every atom a study might select; the display stage picks which
+#' to show. The default eight (N/mean/sd/median/p25/p75/min/max) stay cards-
+#' verbatim -- these only ADD, so an unchanged output renders byte-identically
+#' (test-golden_strip.R). Each function's LIST NAME is the engine `stat_name`
+#' the display keys on; `.ATOM_TO_STAT` maps the few atoms whose name differs.
+#'
+#' Conventions: `na.rm = TRUE` throughout (matching cards' defaults); spread /
+#' error / CI denominators use the NON-missing count; percentiles use
+#' `type = 2` (SAS-compatible), matching cards' own p25/p75. `lclm`/`uclm` are
+#' the two-sided 95% t-interval of the mean (no theme knob feeds these yet; a
+#' SAP-driven level is future work). The geometric family is the standard
+#' log-domain PK form (geomean = back-transformed mean-log; geoCV% =
+#' `100*sqrt(exp(sd(log)^2)-1)`) and needs positive data -- a non-positive
+#' value yields NaN, an honest "undefined" signal rather than a wrong number.
+#' @noRd
+.cont_extra_fns <- function() {
+  nn <- function(x) sum(!is.na(x))
+  tcrit <- function(x) stats::qt(0.975, nn(x) - 1L)
+  qn <- function(x, p) unname(stats::quantile(x, p, na.rm = TRUE, type = 2))
+  list(
+    sum = function(x) sum(x, na.rm = TRUE),
+    se = function(x) stats::sd(x, na.rm = TRUE) / sqrt(nn(x)),
+    cv = function(x) 100 * stats::sd(x, na.rm = TRUE) / mean(x, na.rm = TRUE),
+    var = function(x) stats::var(x, na.rm = TRUE),
+    iqr = function(x) qn(x, 0.75) - qn(x, 0.25),
+    p1 = function(x) qn(x, 0.01),
+    p5 = function(x) qn(x, 0.05),
+    p10 = function(x) qn(x, 0.10),
+    p90 = function(x) qn(x, 0.90),
+    p95 = function(x) qn(x, 0.95),
+    p99 = function(x) qn(x, 0.99),
+    lclm = function(x) {
+      mean(x, na.rm = TRUE) -
+        tcrit(x) * stats::sd(x, na.rm = TRUE) / sqrt(nn(x))
+    },
+    uclm = function(x) {
+      mean(x, na.rm = TRUE) +
+        tcrit(x) * stats::sd(x, na.rm = TRUE) / sqrt(nn(x))
+    },
+    geomean = function(x) exp(mean(log(x), na.rm = TRUE)),
+    geosd = function(x) exp(stats::sd(log(x), na.rm = TRUE)),
+    geocv = function(x) 100 * sqrt(exp(stats::sd(log(x), na.rm = TRUE)^2) - 1),
+    geose = function(x) exp(stats::sd(log(x), na.rm = TRUE) / sqrt(nn(x))),
+    geolclm = function(x) {
+      lx <- log(x)
+      exp(
+        mean(lx, na.rm = TRUE) -
+          tcrit(x) * stats::sd(lx, na.rm = TRUE) / sqrt(nn(x))
+      )
+    },
+    geouclm = function(x) {
+      lx <- log(x)
+      exp(
+        mean(lx, na.rm = TRUE) +
+          tcrit(x) * stats::sd(lx, na.rm = TRUE) / sqrt(nn(x))
+      )
+    }
+  )
+}
+
 # Map arframe's continuous stat ATOMS (the Setup > Summaries vocabulary) to
-# the engine `stat_name`s the ARD carries. Only the RENAMES are listed;
-# mean/sd/median/min/max map to themselves via the identity passthrough.
-# Atoms beyond what `build_ard()` computes (se, cv, geomean, extra
-# percentiles, ...) pass through verbatim and resolve to NA in a cell until
-# the ARD is extended to compute them.
+# the engine `stat_name`s the ARD carries. Only the RENAMES are listed; every
+# other atom (mean/sd/median/min/max and the `.cont_extra_fns()` additions --
+# se/cv/var/iqr/sum/p1..p99/lclm/uclm/geo*) maps to itself via the identity
+# passthrough in `.rows_to_measure()`. `qrange` is an alias of `iqr` (both the
+# Q3-Q1 spread), so it shares the single `iqr` computation.
 .ATOM_TO_STAT <- c(
   n = "N",
   q1 = "p25",
-  q3 = "p75"
+  q3 = "p75",
+  qrange = "iqr"
 )
 
 #' Convert study continuous ROWS (`list(label, stats = <atoms>)`, the Setup
@@ -851,8 +961,15 @@ render_display <- function(ard, object, theme = list()) {
 #' shared names).
 #' @noRd
 .rows_to_measure <- function(rows) {
-  lapply(rows, function(r) {
+  out <- lapply(rows, function(r) {
     atoms <- as.character(r$stats %||% r$parts)
+    # A Setup row with no stat picked yet (`+ Add statistic row` before a
+    # selection) carries empty atoms -- drop it so it renders nothing, never a
+    # stat-less measure block (which indexes an empty cell vector and aborts
+    # with "subscript out of bounds").
+    if (length(atoms) == 0L) {
+      return(NULL)
+    }
     mapped <- unname(.ATOM_TO_STAT[atoms])
     parts <- ifelse(is.na(mapped), atoms, mapped)
     list(
@@ -860,6 +977,7 @@ render_display <- function(ard, object, theme = list()) {
       parts = parts
     )
   })
+  Filter(Negate(is.null), out)
 }
 
 #' Is `rows` a usable study continuous-row list (each entry a list naming its
@@ -888,6 +1006,11 @@ render_display <- function(ard, object, theme = list()) {
 .stats_opt <- function(object, theme = list()) {
   study <- .theme_at(theme, "summaries.continuous")
   base <- if (.usable_rows(study)) .rows_to_measure(study) else .MEASURE_ROWS
+  # Every study row was incomplete (dropped in `.rows_to_measure`) -> fall back
+  # to the engine default rather than render an empty measure block.
+  if (length(base) == 0L) {
+    base <- .MEASURE_ROWS
+  }
   sel <- object@options$stats
   if (is.null(sel)) {
     return(base)

@@ -130,3 +130,111 @@ test_that("granular decimals resolve: per-stat absolute + per-variable base", {
   expect_match(r_var, "30.00", fixed = TRUE)
   expect_no_match(r_def, "30.00", fixed = TRUE)
 })
+
+test_that("theme$decimals_by (arframe Setup register) drives per-variable dp", {
+  skip_on_cran()
+  dir <- withr::local_tempdir()
+  .rt_adsl(dir)
+  con <- engine_open()
+  on.exit(engine_close(con))
+  register_dataset(con, "ADSL", file.path(dir, "adsl.parquet"))
+
+  # arframe's Setup > Summaries writes a RULE LIST (`names` already encoded
+  # `V|<col>`, one shared `dp`), NOT the inline `theme$decimals$["V|AGE"]` key.
+  # The render must honour that shape identically -- this is the "connect
+  # Setup's decimals table to the paper" wiring the register was dead without.
+  r_by <- .rt_render_txt(
+    con,
+    .rt_object(),
+    list(decimals_by = list(list(names = "V|AGE", dp = 2L)))
+  )
+  expect_match(r_by, "30.00", fixed = TRUE)
+
+  # Empty register -> byte-identical to the default leg (golden-safe pass).
+  r_def <- .rt_render_txt(con, .rt_object())
+  expect_no_match(r_def, "30.00", fixed = TRUE)
+
+  # A malformed rule (no `names`) must be skipped, never abort the render.
+  expect_no_error(.rt_render_txt(
+    con,
+    .rt_object(),
+    list(decimals_by = list(list(dp = 2L)))
+  ))
+})
+
+test_that("an incomplete summaries row (no stat picked yet) never aborts the render", {
+  skip_on_cran()
+  dir <- withr::local_tempdir()
+  .rt_adsl(dir)
+  con <- engine_open()
+  on.exit(engine_close(con))
+  register_dataset(con, "ADSL", file.path(dir, "adsl.parquet"))
+
+  # Setup's "+ Add statistic row" commits a row with EMPTY `stats` before the
+  # user picks a statistic; switching to the paper must NOT crash (regression:
+  # an empty `parts` raised "subscript out of bounds" in .fmt_measure_cell,
+  # surfaced live once the screen seam began honouring report@theme).
+  # A lone empty row falls back to the default measure block.
+  expect_no_error(
+    only_empty <- .rt_render_txt(
+      con,
+      .rt_object(),
+      list(
+        summaries = list(
+          continuous = list(
+            list(label = "", stats = character(0))
+          )
+        )
+      )
+    )
+  )
+  expect_match(only_empty, "Median", fixed = TRUE)
+
+  # A good row + an incomplete row: the good row renders, the empty one drops.
+  expect_no_error(
+    mixed <- .rt_render_txt(
+      con,
+      .rt_object(),
+      list(
+        summaries = list(
+          continuous = list(
+            list(label = "Mean", stats = "mean"),
+            list(label = "", stats = character(0))
+          )
+        )
+      )
+    )
+  )
+  expect_match(mixed, "Age", fixed = TRUE)
+})
+
+test_that("a Setup summaries row selecting an extended atom renders its value", {
+  skip_on_cran()
+  dir <- withr::local_tempdir()
+  .rt_adsl(dir)
+  con <- engine_open()
+  on.exit(engine_close(con))
+  register_dataset(con, "ADSL", file.path(dir, "adsl.parquet"))
+
+  # Setup > Summaries can now select an atom cards never computed by default
+  # (geomean); the render must SHOW its value, not a blank cell. .rt_adsl AGE is
+  # c(30,40,50,60,55,33,44,51) with arm A = c(30,50,55,44); geomean(A) = 43.649,
+  # rendered at the 1-dp base -> "43.6". This is the atom -> stat_name -> display
+  # path end to end -- the vocabulary was DEAD (NA cell) before the extension.
+  # Two rows so the stat labels render as their own leaves (tabular collapses a
+  # single-stat group's label into the item header row).
+  txt <- .rt_render_txt(
+    con,
+    .rt_object(),
+    list(
+      summaries = list(
+        continuous = list(
+          list(label = "Mean", stats = "mean"),
+          list(label = "Geometric Mean", stats = "geomean")
+        )
+      )
+    )
+  )
+  expect_match(txt, "Geometric Mean", fixed = TRUE)
+  expect_match(txt, "43.6", fixed = TRUE)
+})
