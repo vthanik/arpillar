@@ -56,14 +56,26 @@ resolve_option <- function(object, theme, key, theme_path, engine_default) {
 #' `object@options$arm` (analysis) or `object@options$pop_arm` (denominator)
 #' is a raw-string override that wins over the rule.
 #'
-#' `role = "pop"` uses `object@options$population` (the subject-level
-#' denominator frame for occurrence outputs) instead of `object@dataset`.
+#' `role = "pop"` probes the subject-level denominator frame for an occurrence
+#' output: the dataset of the bound analysis set (`resolve_population()`),
+#' instead of `object@dataset`. A `theme` (typically `report@theme`) supplies
+#' the set register; without it, a legacy `options$population = "ADSL"` still
+#' resolves to that dataset directly.
 #'
 #' @param object A configured S7 output.
 #' @param catalog A catalog connection (`engine_open()`). May be NULL when
 #'   the output already carries `options$arm` -- the override skips the
 #'   structure probe.
 #' @param role One of `"analysis"` (default) or `"pop"`.
+#' @param theme A theme list (typically `report@theme`); used only by
+#'   `role = "pop"` to resolve the bound analysis set to its dataset. Empty by
+#'   default -- a legacy literal population then resolves to itself.
+#' @param pop_dataset An explicit denominator dataset to probe for
+#'   `role = "pop"`, overriding the analysis-set lookup. `build_ard()` passes
+#'   the ALREADY-resolved dataset (after the orphan fallback) so the pop-arm
+#'   structure probe matches the frame the denominator actually pulls from --
+#'   otherwise an orphan set id probes a different (unregistered) name and the
+#'   two diverge. NULL falls back to the analysis-set lookup.
 #'
 #' @return *`<character(1)>` or NULL.* The resolved arm column; NULL when no
 #'   dataset is registered and no override is set.
@@ -72,7 +84,9 @@ resolve_option <- function(object, theme, key, theme_path, engine_default) {
 resolve_arm <- function(
   object,
   catalog = NULL,
-  role = c("analysis", "pop")
+  role = c("analysis", "pop"),
+  theme = list(),
+  pop_dataset = NULL
 ) {
   role <- match.arg(role)
   override_key <- if (role == "pop") "pop_arm" else "arm"
@@ -82,7 +96,15 @@ resolve_arm <- function(
   }
   mode <- object@options$arm_mode %||% "planned"
   suffix <- if (identical(mode, "actual")) "A" else "P"
-  ds <- if (role == "pop") object@options$population else object@dataset
+  ds <- if (role == "pop") {
+    if (.usable(pop_dataset)) {
+      pop_dataset
+    } else {
+      resolve_population(object, theme)$dataset
+    }
+  } else {
+    object@dataset
+  }
   if (!.usable(ds) || is.null(catalog)) {
     return(NULL)
   }
@@ -94,6 +116,105 @@ resolve_arm <- function(
     kind,
     subject = paste0("TRT01", suffix),
     paste0("TRT", suffix)
+  )
+}
+
+#' Resolve an output's bound analysis set (population)
+#'
+#' Resolves `object@options$population` to the analysis set it names: the
+#' per-output binding wins, else the study default `theme$default_population`;
+#' the id is then looked up in `theme$populations` for its label, subject-level
+#' dataset, and row filter. This is the single precedence mechanism the render
+#' seam uses to scope a population -- [build_ard()] ANDs the resolved `filter`
+#' into its pulls, and (for an `"occurrence"` output) takes the incidence
+#' denominator from `dataset`.
+#'
+#' @details
+#' **Legacy literal fallback.** An id that is NOT a key of `theme$populations`
+#' is read as a bare dataset name -- the pre-analysis-set convention, where
+#' `options$population` held the occurrence denominator dataset directly (e.g.
+#' `"ADSL"`). It resolves to `dataset = <that value>`, `filter = list()`, so an
+#' older report renders exactly as it did before analysis sets existed. An
+#' empty `theme` therefore leaves every legacy binding byte-identical -- the
+#' load-bearing invariant proven by `test-golden_strip.R`.
+#'
+#' @param object *A configured output.* `<object>: required`. Read only for
+#'   `options$population`, the per-output binding.
+#' @param theme *A theme list.* `<list>: default list()`. Typically
+#'   `report@theme`; supplies `default_population` and the `populations`
+#'   register. An empty theme resolves only a legacy-literal binding.
+#'
+#' @return *`<list>`.* Four fields: `id` (the resolved set id, or `NA` when no
+#'   population is bound), `label` (the set's display label, or `NA`), `dataset`
+#'   (the set's subject-level dataset, the legacy literal, or `NULL`), and
+#'   `filter` (the compiled `list(column, op, value)` predicates, or `list()`).
+#'
+#' @examples
+#' # ---- Example 1: a per-output binding resolves to its set record ----
+#' #
+#' # `options$population = "safety"` is looked up in `theme$populations`; the
+#' # set's filter string is compiled to the structured predicates build_ard
+#' # ANDs into its pulls.
+#' obj <- object(
+#'   id = "t1", type = "summary", dataset = "ADSL",
+#'   options = list(population = "safety")
+#' )
+#' theme <- list(populations = list(
+#'   safety = list(
+#'     label = "Safety Analysis Set", dataset = "ADSL", filter = 'SAFFL == "Y"'
+#'   )
+#' ))
+#' resolve_population(obj, theme)
+#'
+#' # ---- Example 2: an unknown id is a legacy literal dataset name ----
+#' #
+#' # Old occurrence reports set `population = "ADSL"` (the denominator dataset).
+#' # With no matching set it resolves to that dataset and no filter, so an empty
+#' # theme reproduces the pre-analysis-set render.
+#' legacy <- object(
+#'   id = "t2", type = "occurrence", dataset = "ADAE",
+#'   options = list(population = "ADSL")
+#' )
+#' resolve_population(legacy, list())
+#'
+#' @seealso
+#' **Sibling resolvers:** [resolve_option()] for a single option,
+#' [resolve_arm()] for the treatment column.
+#'
+#' **Consumer:** [build_ard()], which applies the resolved filter and
+#' denominator dataset.
+#' @export
+resolve_population <- function(object, theme = list()) {
+  # `[[` (exact) not `$` -- guard the partial-match trap `.arm_var()` documents.
+  id <- object@options[["population"]]
+  if (!.usable(id)) {
+    id <- .theme_at(theme, "default_population")
+  }
+  if (!.usable(id)) {
+    return(list(
+      id = NA_character_,
+      label = NA_character_,
+      dataset = NULL,
+      filter = list()
+    ))
+  }
+  id <- as.character(id)[[1L]]
+  pops <- .theme_at(theme, "populations")
+  set <- if (is.list(pops)) pops[[id]] else NULL
+  if (is.null(set)) {
+    # Legacy literal: `options$population` was a bare dataset name.
+    return(list(
+      id = id,
+      label = NA_character_,
+      dataset = id,
+      filter = list()
+    ))
+  }
+  list(
+    id = id,
+    label = set$label %||% NA_character_,
+    dataset = set$dataset,
+    filter = .compile_filter(set$filter %||% "")
   )
 }
 

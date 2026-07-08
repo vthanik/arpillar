@@ -4,7 +4,7 @@
 \alias{build_ard}
 \title{Compose an Analysis Results Data frame for an output}
 \usage{
-build_ard(con, object)
+build_ard(con, object, theme = list())
 }
 \arguments{
 \item{con}{\emph{The catalog.} \verb{<catalog>: required}. From \code{\link[=engine_open]{engine_open()}}.}
@@ -15,6 +15,13 @@ build_ard(con, object)
 \code{"row"}/\code{"summarize"} category role, or (for \code{type = "occurrence"}) a
 \code{"hierarchy"} role of 1-2 ordered classification items plus
 \code{options$population} naming a second, subject-level registered dataset.}
+
+\item{theme}{\emph{A theme list.} \verb{<list>: default list()}. Typically
+\code{report@theme}. Its \code{populations} register resolves the output's bound
+analysis set (\code{options$population}) to a row filter -- ANDed into the pull
+-- and, for an occurrence output, the incidence denominator dataset
+(see \code{\link[=resolve_population]{resolve_population()}}). An empty theme scopes by \code{object@filters}
+alone, so a legacy render is byte-identical.}
 }
 \value{
 \emph{\verb{<card>}.} A 'cards' ARD tibble (class \code{card}): one row per

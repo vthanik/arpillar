@@ -63,6 +63,12 @@
   categorical = list()
 )
 
+# Per-variable / per-parameter decimal rules -- a free-shaped register the
+# arframe Setup "decimals by variable" table writes (each entry a rule
+# `list(names, dp, by)`). Free-shaped like `populations`/`footnotes`: the
+# validator accepts any shape and the downstream consumer owns it.
+.SPEC_DECIMALS_BY <- list()
+
 # Populations block is a free-shaped named list -- each name is a
 # user-defined pop id, each value a `list(label, dataset, filter)`. The
 # validator treats an empty-named spec as "accept any keys" so downstream
@@ -132,6 +138,7 @@
   layout = .SPEC_LAYOUT,
   styling = .SPEC_STYLING,
   decimals = .SPEC_DECIMALS,
+  decimals_by = .SPEC_DECIMALS_BY,
   summaries = .SPEC_SUMMARIES,
   paths = .SPEC_PATHS,
   preferences = .SPEC_PREFERENCES,

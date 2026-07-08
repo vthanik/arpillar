@@ -4,7 +4,7 @@
 \alias{emit_report_code}
 \title{Emit a runnable R script that regenerates a whole report}
 \usage{
-emit_report_code(con, report, path = NULL)
+emit_report_code(con, report, path = NULL, theme = list())
 }
 \arguments{
 \item{con}{\emph{The catalog.} \verb{<catalog>: required}. From \code{\link[=engine_open]{engine_open()}}. Read
@@ -16,6 +16,12 @@ objects are walked in document order.}
 \item{path}{\emph{Output file.} \verb{<character(1)> | NULL: default NULL}. When given,
 the script is written there and the path is returned invisibly; otherwise
 the script string is returned.}
+
+\item{theme}{\emph{A theme list.} \verb{<list>: default list()}. When non-empty
+(typically \code{report@theme}), one shared \code{theme <- list(...)} block is emitted
+and threaded into every output's \code{\link[=build_ard]{build_ard()}} / render call, so the whole
+package reproduces the study's populations, summaries, decimals, and chrome.
+An empty theme emits the legacy themeless script, byte-for-byte.}
 }
 \value{
 \emph{\verb{<character(1)>}.} The runnable R script, or -- when \code{path} is given

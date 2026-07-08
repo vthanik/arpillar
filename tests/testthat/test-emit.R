@@ -178,7 +178,7 @@ test_that("emit_code registers BOTH datasets for an occurrence object", {
   # An occurrence object needs its event-level `dataset` AND its subject-level
   # `options$population` registered in the emitted script -- the population
   # dataset is NOT reachable via `object@dataset` alone (the two-dataset
-  # architecture; see fct_render_ard.R's .pop_dataset()). A script missing
+  # architecture; see fct_render_ard.R's .resolve_pop_dataset()). A script missing
   # either registration would fail at build_ard() in a fresh session.
   dir <- withr::local_tempdir()
   con <- engine_open()
@@ -518,5 +518,165 @@ test_that("emit_report_code aborts on an empty report", {
   expect_error(
     emit_report_code(con, rep),
     class = "arpillar_error_input"
+  )
+})
+
+# ---- theme-aware emit (Phase 2) -------------------------------------------
+
+test_that("emit_code with an empty theme is byte-identical to the legacy script", {
+  dir <- withr::local_tempdir()
+  con <- engine_open()
+  withr::defer(engine_close(con))
+  register_dataset(con, "ADSL", .emit_adsl(dir))
+  obj <- .emit_demo_object()
+
+  # The default and an explicit empty theme produce the same themeless script.
+  expect_identical(emit_code(con, obj), emit_code(con, obj, theme = list()))
+  script <- emit_code(con, obj)
+  expect_false(grepl("theme <- ", script, fixed = TRUE))
+  expect_match(script, "build_ard(con, obj)", fixed = TRUE)
+})
+
+test_that("emit_code with a theme emits a shared theme block and threads it", {
+  dir <- withr::local_tempdir()
+  con <- engine_open()
+  withr::defer(engine_close(con))
+  register_dataset(con, "ADSL", .emit_adsl(dir))
+  obj <- .emit_demo_object()
+  theme <- list(
+    populations = list(
+      safety = list(label = "Safety", dataset = "ADSL", filter = 'SAFFL == "Y"')
+    )
+  )
+
+  script <- emit_code(con, obj, theme = theme)
+  expect_error(parse(text = script), NA)
+  expect_match(script, "theme <- list(", fixed = TRUE)
+  expect_match(script, "build_ard(con, obj, theme = theme)", fixed = TRUE)
+  expect_match(
+    script,
+    'render_rtf(ard, obj, "demo1.rtf", theme = theme)',
+    fixed = TRUE
+  )
+})
+
+test_that("emit_code registers the analysis set's dataset, not the raw set id", {
+  dir <- withr::local_tempdir()
+  con <- engine_open()
+  withr::defer(engine_close(con))
+  register_dataset(con, "ADSL", .emit_adsl(dir))
+  adae <- data.frame(
+    USUBJID = c("S01", "S02"),
+    TRT01P = c("A", "B"),
+    AEBODSYS = c("GI", "GI"),
+    AEDECOD = c("Nausea", "Nausea"),
+    stringsAsFactors = FALSE
+  )
+  adae_pq <- file.path(dir, "adae.parquet")
+  nanoparquet::write_parquet(adae, adae_pq)
+  register_dataset(con, "ADAE", adae_pq)
+
+  occ <- object(
+    id = "occ1",
+    type = "occurrence",
+    dataset = "ADAE",
+    options = list(population = "safety"),
+    roles = list(
+      role(slot = "treatment", items = list(data_item(name = "TRT01P"))),
+      role(
+        slot = "hierarchy",
+        items = list(
+          data_item(name = "AEBODSYS"),
+          data_item(name = "AEDECOD")
+        )
+      )
+    )
+  )
+  theme <- list(
+    populations = list(
+      safety = list(label = "Safety", dataset = "ADSL", filter = 'SAFFL == "Y"')
+    )
+  )
+
+  script <- emit_code(con, occ, theme = theme)
+  # The denominator is registered under its dataset ("ADSL"), NOT the set id.
+  expect_match(script, 'register_dataset(con, "ADSL",', fixed = TRUE)
+  expect_false(grepl('register_dataset(con, "safety"', script, fixed = TRUE))
+})
+
+test_that("an emitted THEMED occurrence script reproduces the filtered RTF (fresh session)", {
+  skip_on_cran()
+  dir <- withr::local_tempdir()
+  con <- engine_open()
+  withr::defer(engine_close(con))
+
+  adsl <- data.frame(
+    USUBJID = c("S01", "S02", "S03", "S04"),
+    TRT01P = c("A", "A", "A", "B"),
+    SAFFL = c("Y", "Y", "N", "Y"),
+    stringsAsFactors = FALSE
+  )
+  adsl_pq <- file.path(dir, "adsl.parquet")
+  nanoparquet::write_parquet(adsl, adsl_pq)
+  register_dataset(con, "ADSL", adsl_pq)
+
+  adae <- data.frame(
+    USUBJID = c("S01", "S02", "S03"),
+    TRT01P = c("A", "A", "A"),
+    SAFFL = c("Y", "Y", "N"),
+    AEBODSYS = c("GI", "GI", "GI"),
+    AEDECOD = c("Nausea", "Nausea", "Nausea"),
+    stringsAsFactors = FALSE
+  )
+  adae_pq <- file.path(dir, "adae.parquet")
+  nanoparquet::write_parquet(adae, adae_pq)
+  register_dataset(con, "ADAE", adae_pq)
+
+  occ <- object(
+    id = "occ1",
+    type = "occurrence",
+    dataset = "ADAE",
+    options = list(population = "safety"),
+    roles = list(
+      role(slot = "treatment", items = list(data_item(name = "TRT01P"))),
+      role(
+        slot = "hierarchy",
+        items = list(
+          data_item(name = "AEBODSYS"),
+          data_item(name = "AEDECOD")
+        )
+      )
+    )
+  )
+  theme <- list(
+    populations = list(
+      safety = list(
+        label = "Safety Analysis Set",
+        dataset = "ADSL",
+        filter = 'SAFFL == "Y"'
+      )
+    )
+  )
+
+  # Reference: the FILTERED render through the full seam, with the theme.
+  ref <- file.path(dir, "reference.rtf")
+  render_rtf(build_ard(con, occ, theme), occ, ref, theme)
+
+  out <- file.path(dir, "emitted.rtf")
+  script <- emit_code(con, occ, theme = theme)
+  script <- sub(
+    '"occ1.rtf"',
+    paste0('"', gsub("\\\\", "/", out), '"'),
+    script,
+    fixed = TRUE
+  )
+  script_path <- file.path(dir, "emit_themed.R")
+  writeLines(script, script_path)
+  .run_fresh(script_path)
+
+  expect_true(file.exists(out))
+  expect_identical(
+    readBin(out, "raw", file.info(out)$size),
+    readBin(ref, "raw", file.info(ref)$size)
   )
 })

@@ -4,7 +4,7 @@
 \alias{emit_code}
 \title{Emit a runnable R script that regenerates one output}
 \usage{
-emit_code(con, object, path = NULL)
+emit_code(con, object, path = NULL, theme = list())
 }
 \arguments{
 \item{con}{\emph{The catalog.} \verb{<catalog>: required}. From \code{\link[=engine_open]{engine_open()}}. Read
@@ -15,12 +15,19 @@ script runs without the live session.}
 the analysis + render leg: \code{"summary"}/\code{"crosstab"}/\code{"occurrence"} emit an
 \code{\link[=build_ard]{build_ard()}} + \code{\link[=render_rtf]{render_rtf()}} pair; \code{"line"}/\code{"box"}/\code{"km"} emit a
 \code{\link[=render_ggplot]{render_ggplot()}} + \code{\link[=render_figure_rtf]{render_figure_rtf()}} pair. An \code{"occurrence"} object's
-second, subject-level \code{options$population} dataset is registered too, not
-just \code{dataset} -- the emitted script is self-contained either way.}
+second, subject-level denominator dataset (from the bound analysis set) is
+registered too, not just \code{dataset} -- the emitted script is self-contained
+either way.}
 
 \item{path}{\emph{Output file.} \verb{<character(1)> | NULL: default NULL}. When given,
 the script is written there and the path is returned invisibly; otherwise
 the script string is returned.}
+
+\item{theme}{\emph{A theme list.} \verb{<list>: default list()}. When non-empty
+(typically \code{report@theme}), the script emits a \code{theme <- list(...)} block
+and threads it into \code{\link[=build_ard]{build_ard()}} / \code{\link[=render_rtf]{render_rtf()}} so the reproduced output
+honours the study's populations, summaries, decimals, and chrome. An empty
+theme emits the legacy themeless script, byte-for-byte.}
 }
 \value{
 \emph{\verb{<character(1)>}.} The runnable R script (a single string with

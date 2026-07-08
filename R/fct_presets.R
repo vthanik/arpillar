@@ -98,7 +98,7 @@
     options = list(
       number = "14.3.1",
       number_label = "Table",
-      population = "ADSL",
+      population = "safety",
       hier_sort = "freq"
     ),
     filters = list(list(column = "TRTEMFL", op = "==", value = "Y")),
@@ -117,7 +117,7 @@
     options = list(
       number = "14.3.2",
       number_label = "Table",
-      population = "ADSL",
+      population = "safety",
       hier_sort = "freq"
     ),
     filters = list(list(column = "TRTEMFL", op = "==", value = "Y")),
@@ -136,7 +136,7 @@
     options = list(
       number = "14.3.3",
       number_label = "Table",
-      population = "ADSL",
+      population = "safety",
       hier_sort = "freq"
     ),
     filters = list(
@@ -158,7 +158,7 @@
     options = list(
       number = "14.3.4",
       number_label = "Table",
-      population = "ADSL",
+      population = "safety",
       hier_sort = "freq"
     ),
     filters = list(list(column = "AESER", op = "==", value = "Y")),
@@ -191,7 +191,7 @@
     options = list(
       number = "14.3.6",
       number_label = "Table",
-      population = "ADSL",
+      population = "safety",
       hier_sort = "freq"
     ),
     filters = list(list(column = "AESDTH", op = "==", value = "Y")),
@@ -210,7 +210,7 @@
     options = list(
       number = "14.3.7",
       number_label = "Table",
-      population = "ADSL",
+      population = "safety",
       hier_sort = "freq"
     ),
     filters = list(list(
@@ -393,7 +393,7 @@
     options = list(
       number = "14.1.4",
       number_label = "Table",
-      population = "ADSL",
+      population = "safety",
       hier_sort = "alpha"
     ),
     title = "Concomitant Medications by Anatomical Class and Preferred Term",

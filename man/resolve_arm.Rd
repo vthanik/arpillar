@@ -4,7 +4,13 @@
 \alias{resolve_arm}
 \title{Resolve the arm column for an output through the per-object estimand}
 \usage{
-resolve_arm(object, catalog = NULL, role = c("analysis", "pop"))
+resolve_arm(
+  object,
+  catalog = NULL,
+  role = c("analysis", "pop"),
+  theme = list(),
+  pop_dataset = NULL
+)
 }
 \arguments{
 \item{object}{A configured S7 output.}
@@ -14,6 +20,17 @@ the output already carries \code{options$arm} -- the override skips the
 structure probe.}
 
 \item{role}{One of \code{"analysis"} (default) or \code{"pop"}.}
+
+\item{theme}{A theme list (typically \code{report@theme}); used only by
+\code{role = "pop"} to resolve the bound analysis set to its dataset. Empty by
+default -- a legacy literal population then resolves to itself.}
+
+\item{pop_dataset}{An explicit denominator dataset to probe for
+\code{role = "pop"}, overriding the analysis-set lookup. \code{build_ard()} passes
+the ALREADY-resolved dataset (after the orphan fallback) so the pop-arm
+structure probe matches the frame the denominator actually pulls from --
+otherwise an orphan set id probes a different (unregistered) name and the
+two diverge. NULL falls back to the analysis-set lookup.}
 }
 \value{
 \emph{\verb{<character(1)>} or NULL.} The resolved arm column; NULL when no
@@ -42,6 +59,9 @@ generic     + planned  -> TRTP
 \code{object@options$arm} (analysis) or \code{object@options$pop_arm} (denominator)
 is a raw-string override that wins over the rule.
 
-\code{role = "pop"} uses \code{object@options$population} (the subject-level
-denominator frame for occurrence outputs) instead of \code{object@dataset}.
+\code{role = "pop"} probes the subject-level denominator frame for an occurrence
+output: the dataset of the bound analysis set (\code{resolve_population()}),
+instead of \code{object@dataset}. A \code{theme} (typically \code{report@theme}) supplies
+the set register; without it, a legacy \code{options$population = "ADSL"} still
+resolves to that dataset directly.
 }

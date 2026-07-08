@@ -18,9 +18,10 @@
 #     scoping which rows enter the ARD; the categorical percent BASE is the
 #     population N per arm, so the (N=) header and the % denominator agree under
 #     missingness. An "occurrence" object additionally names a SECOND, subject-
-#     level dataset via `object@options$population` -- the event-level dataset
-#     (`object@dataset`) cannot supply its own denominator (a subject with 3 AE
-#     rows would inflate N); see `.pop_dataset()`.
+#     level dataset via the bound analysis set (`object@options$population`) --
+#     the event-level dataset (`object@dataset`) cannot supply its own
+#     denominator (a subject with 3 AE rows would inflate N); see
+#     `.resolve_pop_dataset()`.
 #
 # Column visibility (hardening report section 5.2): only the columns the roles
 # and filters name are pulled from DuckDB -- never the whole dataset.
@@ -67,6 +68,12 @@
 #'   `"row"`/`"summarize"` category role, or (for `type = "occurrence"`) a
 #'   `"hierarchy"` role of 1-2 ordered classification items plus
 #'   `options$population` naming a second, subject-level registered dataset.
+#' @param theme *A theme list.* `<list>: default list()`. Typically
+#'   `report@theme`. Its `populations` register resolves the output's bound
+#'   analysis set (`options$population`) to a row filter -- ANDed into the pull
+#'   -- and, for an occurrence output, the incidence denominator dataset
+#'   (see [resolve_population()]). An empty theme scopes by `object@filters`
+#'   alone, so a legacy render is byte-identical.
 #'
 #' @return *`<card>`.* A 'cards' ARD tibble (class `card`): one row per
 #'   variable x arm x statistic, ready for the display stage.
@@ -105,12 +112,12 @@
 #' @seealso [collect_data()] for the pushed-down pull this stage builds on;
 #'   [object] for the configuration it reads.
 #' @export
-build_ard <- function(con, object) {
+build_ard <- function(con, object, theme = list()) {
   .check_catalog(con)
   .check_object(object)
 
   if (object@type == "occurrence") {
-    return(.build_ard_occurrence(con, object))
+    return(.build_ard_occurrence(con, object, theme))
   }
 
   arm <- .arm_var(object, catalog = con)
@@ -122,10 +129,19 @@ build_ard <- function(con, object) {
   items <- .drop_page_by_item(items, page_by)
   vars <- vapply(items, function(it) it@name, character(1))
 
+  # The bound analysis set's row filter is ANDed on top of the output's own
+  # filters (empty theme -> no set filter -> byte-identical to the legacy pull).
+  pop <- resolve_population(object, theme)
+
   # Column visibility: pull only the arm + summarize (+ page-by) columns,
-  # scoped by the population filters. Nothing else leaves DuckDB.
+  # scoped by the output + population filters. Nothing else leaves DuckDB.
   needed <- unique(c(arm, vars, page_by))
-  data <- .collect_filtered(con, object@dataset, needed, object@filters)
+  data <- .collect_filtered(
+    con,
+    object@dataset,
+    needed,
+    c(object@filters, pop$filter)
+  )
   .require_present(needed, names(data), object@dataset)
 
   build <- function(dat) {
@@ -170,9 +186,21 @@ build_ard <- function(con, object) {
 #' the generic `.summarize_items()` pull, which would otherwise abort (an
 #' occurrence object has no `"summarize"` role at all).
 #' @noRd
-.build_ard_occurrence <- function(con, object) {
+.build_ard_occurrence <- function(con, object, theme = list()) {
+  pop <- resolve_population(object, theme)
+  # Resolve the denominator dataset FIRST (it may fall back off an orphan set
+  # id), then probe the pop arm against THAT dataset -- otherwise the arm probe
+  # would resolve against the unregistered set id and diverge from the frame the
+  # denominator actually pulls from.
+  pop_dataset <- .resolve_pop_dataset(con, pop, theme)
   arm <- .arm_var(object, catalog = con)
-  pop_arm <- .pop_arm_var(object, catalog = con, fallback = arm)
+  pop_arm <- .pop_arm_var(
+    object,
+    catalog = con,
+    fallback = arm,
+    theme = theme,
+    pop_dataset = pop_dataset
+  )
   hier_items <- .hierarchy_items(object)
   hier_vars <- vapply(hier_items, function(it) it@name, character(1))
   id <- .subject_id_var(object)
@@ -181,12 +209,21 @@ build_ard <- function(con, object) {
   # column of `data` (the event frame) to dedup subjects within each
   # hierarchy node; `denominator`'s own `id` (below) gates the by-var
   # univariate N.
+  #
+  # The analysis-set filter scopes BOTH the event numerator and the subject
+  # denominator (numerator and denominator share one population). The output's
+  # own `@filters` scope ONLY the event pull -- an event-level predicate
+  # (e.g. TRTEMFL) must shrink incidence without moving the population N.
   needed <- unique(c(arm, hier_vars, id))
-  data <- .collect_filtered(con, object@dataset, needed, object@filters)
+  data <- .collect_filtered(
+    con,
+    object@dataset,
+    needed,
+    c(object@filters, pop$filter)
+  )
   .require_present(needed, names(data), object@dataset)
 
-  pop_dataset <- .pop_dataset(object)
-  pop_data <- .collect_filtered(con, pop_dataset, c(id, pop_arm), list())
+  pop_data <- .collect_filtered(con, pop_dataset, c(id, pop_arm), pop$filter)
   .require_present(c(id, pop_arm), names(pop_data), pop_dataset)
   # Event and pop can name arm differently (e.g. ADAE.TRTA + ADSL.TRT01A
   # under estimand = actual). cards needs one arm column name; rename the
@@ -214,16 +251,30 @@ build_ard <- function(con, object) {
 
 #' The subject-level denominator arm column: `options$pop_arm` override, else
 #' `resolve_arm(role = "pop")` when the output declares an estimand, else
-#' `fallback` (the analysis arm -- historic behavior).
+#' `fallback` (the analysis arm -- historic behavior). `pop_dataset` is the
+#' already-resolved denominator frame the arm probe must match; `theme` is only
+#' consulted when `pop_dataset` is NULL.
 #' @noRd
-.pop_arm_var <- function(object, catalog = NULL, fallback = NULL) {
+.pop_arm_var <- function(
+  object,
+  catalog = NULL,
+  fallback = NULL,
+  theme = list(),
+  pop_dataset = NULL
+) {
   # `[[` for exact match -- see `.arm_var()` above for the partial-match trap.
   ovr <- object@options[["pop_arm"]]
   if (.usable(ovr)) {
     return(as.character(ovr)[[1L]])
   }
   if (!is.null(catalog) && .usable(object@options[["arm_mode"]])) {
-    v <- resolve_arm(object, catalog, role = "pop")
+    v <- resolve_arm(
+      object,
+      catalog,
+      role = "pop",
+      theme = theme,
+      pop_dataset = pop_dataset
+    )
     if (.usable(v)) {
       return(v)
     }
@@ -488,27 +539,51 @@ build_ard <- function(con, object) {
   r@items
 }
 
-#' The population/denominator dataset id for an occurrence output.
+#' The subject-level denominator dataset for an occurrence output.
 #'
-#' `object@options$population` names a SECOND registered dataset (subject-
-#' level, e.g. ADSL) pulled independently of `object@dataset` (the event-level
-#' frame). Required and non-empty -- an occurrence ARD has no valid denominator
-#' without it.
+#' The occurrence incidence denominator is a SECOND, subject-level frame pulled
+#' independently of `object@dataset` (the event-level frame). Resolution:
+#'
+#'   1. The bound analysis set's `dataset` (`resolve_population()`) when it
+#'      names a REGISTERED dataset -- a defined set, or the legacy literal
+#'      `options$population = "ADSL"`.
+#'   2. When a population is bound but its dataset is not registered (an orphan
+#'      set id -- e.g. a preset bound to "safety" on a project that never
+#'      defined it), the study's subject-level dataset `theme$data$pop_dataset`,
+#'      else the CDISC convention `ADSL`, whichever is registered first. This is
+#'      the plan's "orphan -> fall back at render" hardening: a bound output
+#'      degrades to an unfiltered denominator rather than aborting.
+#'   3. Otherwise (nothing bound at all -- `pop$id` is `NA`) abort: an
+#'      occurrence ARD has no valid incidence base.
 #' @noRd
-.pop_dataset <- function(object) {
-  pop <- object@options$population
-  if (is.null(pop) || length(pop) != 1L || is.na(pop) || !nzchar(pop)) {
-    cli::cli_abort(
-      c(
-        "Cannot build an ARD.",
-        "x" = "The output names no {.val population} dataset.",
-        "i" = "Set {.code options$population} to a registered subject-level dataset."
-      ),
-      class = "arpillar_error_input",
-      call = rlang::caller_env(2L)
-    )
+.resolve_pop_dataset <- function(con, pop, theme, call = rlang::caller_env()) {
+  if (.usable(pop$dataset) && .entry_registered(con, pop$dataset)) {
+    return(pop$dataset)
   }
-  pop
+  if (.usable(pop$id)) {
+    for (cand in c(.theme_at(theme, "data.pop_dataset"), "ADSL")) {
+      if (.usable(cand) && .entry_registered(con, cand)) {
+        return(cand)
+      }
+    }
+  }
+  cli::cli_abort(
+    c(
+      "Cannot build an ARD.",
+      "x" = "The output names no usable {.val population} dataset.",
+      "i" = "Bind an analysis set, or set {.code options$population} to a registered subject-level dataset."
+    ),
+    class = "arpillar_error_input",
+    call = call
+  )
+}
+
+#' Is `name` a registered dataset in `library`? Non-aborting counterpart to
+#' `.require_entry()`, for the population-dataset fallback probe.
+#' @noRd
+.entry_registered <- function(con, name, library = "WORK") {
+  key <- .registry_key(library, as.character(name)[[1L]])
+  !is.null(con@registry[[key]])
 }
 
 #' The subject-id column for an occurrence output; per-output override,

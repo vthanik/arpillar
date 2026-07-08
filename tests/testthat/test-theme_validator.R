@@ -52,3 +52,17 @@ test_that("empty theme constructs (byte-golden invariant precondition)", {
   ok <- report(id = "r")
   expect_length(ok@theme, 0L)
 })
+
+test_that("decimals_by is accepted as a free-shaped register (Setup writes it)", {
+  # arframe's Setup "decimals by variable" table writes theme$decimals_by; the
+  # validator must accept it (a free-shaped register like populations/footnotes)
+  # or every dec_add commit aborts inside set_props.
+  expect_no_error(
+    report(
+      id = "r",
+      theme = list(
+        decimals_by = list(list(names = c("P|WEIGHTBL"), dp = 1L, by = "param"))
+      )
+    )
+  )
+})

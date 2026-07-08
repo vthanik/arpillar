@@ -668,6 +668,127 @@ is_bds <- function(con, name, override = NULL, library = "WORK") {
   clause
 }
 
+# ---- internals: filter-expression compiler --------------------------------
+
+#' Compile a study-config filter STRING to structured predicates.
+#'
+#' Turns an analysis set's `filter` expression (e.g. `SAFFL == "Y" & AGE >=
+#' 18`) into the `list(column, op, value)` predicates `.filter_one()` already
+#' consumes. Parses with `str2lang()` and walks the AST -- nothing is `eval`'d,
+#' so a study-supplied string can never smuggle a function call into SQL. An
+#' empty / blank / NULL / NA input is "no filter" (`list()`). An unsupported
+#' operator, a non-column left side, a non-literal right side, or a malformed
+#' expression is a CLASSED ERROR, never a silent drop -- silent dropping is the
+#' exact failure mode this guards (a typo'd set filter would look applied but
+#' never scope the population), mirroring `test-presets.R`'s op-vocabulary pin.
+#' @noRd
+.compile_filter <- function(expr, call = rlang::caller_env()) {
+  if (
+    is.null(expr) ||
+      !is.character(expr) ||
+      length(expr) != 1L ||
+      is.na(expr) ||
+      !nzchar(trimws(expr))
+  ) {
+    return(list())
+  }
+  parsed <- tryCatch(str2lang(expr), error = function(e) NULL)
+  if (is.null(parsed)) {
+    .filter_compile_abort(expr, "it is not a parseable R expression", call)
+  }
+  .walk_filter_node(parsed, expr, call)
+}
+
+#' Walk one filter AST node to a list of predicates; recurse on `&`.
+#' @noRd
+.walk_filter_node <- function(node, expr, call) {
+  if (!is.call(node)) {
+    .filter_compile_abort(expr, "it is not a comparison", call)
+  }
+  head <- as.character(node[[1L]])
+  if (identical(head, "(")) {
+    return(.walk_filter_node(node[[2L]], expr, call))
+  }
+  if (head %in% c("&", "&&")) {
+    return(c(
+      .walk_filter_node(node[[2L]], expr, call),
+      .walk_filter_node(node[[3L]], expr, call)
+    ))
+  }
+  if (head %in% c("==", "!=", "<", ">", "<=", ">=", "%in%")) {
+    return(list(list(
+      column = .filter_lhs_col(node[[2L]], expr, call),
+      op = head,
+      value = .filter_rhs_val(node[[3L]], expr, call)
+    )))
+  }
+  .filter_compile_abort(
+    expr,
+    sprintf("'%s' is not a supported operator", head),
+    call
+  )
+}
+
+#' The left side of a comparison: a bare column symbol, else abort.
+#' @noRd
+.filter_lhs_col <- function(node, expr, call) {
+  if (!is.symbol(node)) {
+    .filter_compile_abort(
+      expr,
+      "the left side of a comparison must be a column name",
+      call
+    )
+  }
+  as.character(node)
+}
+
+#' The right side of a comparison: an atomic literal, a `c(...)` of literals,
+#' or a signed number. A symbol (column-to-column) or any other call aborts --
+#' no eval, so only these literal shapes are accepted.
+#' @noRd
+.filter_rhs_val <- function(node, expr, call) {
+  if (is.atomic(node) && length(node) == 1L) {
+    return(node)
+  }
+  if (is.call(node)) {
+    head <- as.character(node[[1L]])
+    if (identical(head, "c")) {
+      vals <- lapply(
+        as.list(node)[-1L],
+        .filter_rhs_val,
+        expr = expr,
+        call = call
+      )
+      return(unlist(vals, use.names = FALSE))
+    }
+    if (head %in% c("-", "+") && length(node) == 2L) {
+      inner <- .filter_rhs_val(node[[2L]], expr, call)
+      if (is.numeric(inner)) {
+        return(if (identical(head, "-")) -inner else inner)
+      }
+    }
+  }
+  .filter_compile_abort(
+    expr,
+    "the right side of a comparison must be a literal value",
+    call
+  )
+}
+
+#' Classed abort for a filter that cannot be compiled.
+#' @noRd
+.filter_compile_abort <- function(expr, reason, call) {
+  cli::cli_abort(
+    c(
+      "Cannot compile the population filter {.val {expr}}.",
+      "x" = "{reason}.",
+      "i" = "Use ==, !=, <, >, <=, >=, %in%, or & (to combine predicates)."
+    ),
+    class = "arpillar_error_input",
+    call = call
+  )
+}
+
 # ---- internals: type + column guards --------------------------------------
 
 #' Classify a DuckDB SQL type to measure / date / category.
