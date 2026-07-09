@@ -82,6 +82,22 @@ test_that("resolve_population on an empty theme is inert (golden-safe)", {
   expect_identical(none$filter, list())
 })
 
+test_that("resolve_population surfaces the analysis set's estimand basis", {
+  theme <- list(
+    populations = list(
+      saf = list(label = "Safety", dataset = "ADSL", basis = "actual"),
+      eff = list(label = "Efficacy", dataset = "ADSL", basis = "planned"),
+      pk = list(label = "PK", dataset = "ADPC") # no basis declared
+    )
+  )
+  expect_identical(resolve_population(.pop_obj("saf"), theme)$basis, "actual")
+  expect_identical(resolve_population(.pop_obj("eff"), theme)$basis, "planned")
+  expect_true(is.na(resolve_population(.pop_obj("pk"), theme)$basis))
+  # Legacy literal + no binding both carry NA basis (no set to read it from).
+  expect_true(is.na(resolve_population(.pop_obj("ADSL"), theme)$basis))
+  expect_true(is.na(resolve_population(.pop_obj(), list())$basis))
+})
+
 test_that("resolve_population tolerates a set with no filter", {
   theme <- list(
     populations = list(

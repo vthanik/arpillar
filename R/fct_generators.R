@@ -22,7 +22,8 @@
     description = "Descriptive statistics and counts by treatment arm.",
     slots = list(
       .SLOT("treatment", "Treatment arms", "category"),
-      .SLOT("summarize", "Summarize", c("measure", "category"), 1L, Inf)
+      .SLOT("summarize", "Summarize", c("measure", "category"), 1L, Inf),
+      .SLOT("by", "Group rows by (nested)", c("category", "date"), 0L, 3L)
     )
   ),
   crosstab = list(
@@ -32,7 +33,8 @@
     description = "Counts and percentages of categories by treatment arm.",
     slots = list(
       .SLOT("treatment", "Treatment arms", "category"),
-      .SLOT("summarize", "Tabulate", "category", 1L, Inf)
+      .SLOT("summarize", "Tabulate", "category", 1L, Inf),
+      .SLOT("by", "Group rows by (nested)", c("category", "date"), 0L, 3L)
     )
   ),
   occurrence = list(
@@ -90,6 +92,30 @@
   )
 }
 
+# The per-output estimand toggle (⑩). "auto" defers to the bound analysis set's
+# basis, then the generator convention (see `.estimand_mode()` in
+# fct_render_ard.R); "actual"/"planned" force the estimand for this one output.
+# Shared by every arm-based TABLE generator; figures resolve arms separately.
+.ARM_MODE_OPT <- .OPT(
+  "arm_mode",
+  "Treatment",
+  "choice",
+  "auto",
+  c("auto", "actual", "planned")
+)
+
+# Statistics layout (⑥): "rows" (default) stacks each measure's stats as row
+# blocks (today's shape -> byte-identical when unset). "columns" pivots each
+# measure into a spanned column GROUP (Value | Percent Change ...) with its
+# stats as columns and treatment arms as the outer spanner tier.
+.STAT_LAYOUT_OPT <- .OPT(
+  "stat_layout",
+  "Statistics layout",
+  "choice",
+  "rows",
+  c("rows", "columns")
+)
+
 .OPTION_SCHEMA <- list(
   summary = list(
     .OPT("decimals", "Decimal places", "int", 1L),
@@ -99,12 +125,17 @@
       "levels",
       c("n", "Mean (SD)", "Median", "Q1, Q3", "Min, Max"),
       c("n", "Mean (SD)", "Median", "Q1, Q3", "Min, Max")
-    )
+    ),
+    .STAT_LAYOUT_OPT,
+    .ARM_MODE_OPT
   ),
-  crosstab = list(.OPT("decimals", "Decimal places", "int", 1L)),
+  crosstab = list(
+    .OPT("decimals", "Decimal places", "int", 1L),
+    .ARM_MODE_OPT
+  ),
   line = list(
     .OPT("error_type", "Interval", "choice", "ci", c("ci", "se", "sd")),
-    .OPT("ci_level", "Confidence level", "choice", 0.95, c(0.9, 0.95, 0.99)),
+    .OPT("ci_level", "Confidence level", "choice", 0.95, c(0.9, 0.95)),
     .OPT(
       "legend_position",
       "Legend",
@@ -178,7 +209,8 @@
       "Any-event label",
       "text",
       "Subjects with any adverse event"
-    )
+    ),
+    .ARM_MODE_OPT
   )
 )
 

@@ -22,17 +22,10 @@
   title = "",
   footnotes = character(0)
 ) {
-  # Estimand seed: occurrence outputs (AE tables and co.) are as-treated;
-  # every other generator seeds planned (ITT convention for demographics,
-  # efficacy, and figures). Explicit `options$arm_mode` in a preset always
-  # wins.
-  if (is.null(options$arm_mode)) {
-    options$arm_mode <- if (identical(generator, "occurrence")) {
-      "actual"
-    } else {
-      "planned"
-    }
-  }
+  # No estimand seed: `.estimand_mode()` derives actual/planned from the bound
+  # analysis set's basis, falling back to the SAME per-generator convention
+  # (occurrence -> actual, else planned) when no basis is bound -- so a committed
+  # preset renders identically while letting the population drive the estimand.
   list(
     id = id,
     label = label,

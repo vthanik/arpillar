@@ -23,7 +23,7 @@ test_that("valid extended theme constructs without error", {
     report(
       id = "r",
       theme = list(
-        study = list(sponsor = "Pfizer", protocol = "PA-101"),
+        study = list(sponsor = "Acme", protocol = "PA-101"),
         treatment = list(
           trtvar = "TRT01P",
           arms = list(list(level_n = 1L, label = "Placebo"))

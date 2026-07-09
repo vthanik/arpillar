@@ -312,11 +312,12 @@ test_that("render_display: 1-level (PT-only) hierarchy has no SOC header rows", 
   obj <- .occ_object(hierarchy = "AEDECOD")
   disp <- render_display(build_ard(con, obj), obj)
 
-  # Flat: every row is a PT row, all at the same (unindented) depth. The
-  # overall "any event" row is also unindented, so this still holds.
+  # Flat: every non-blank row is a PT row, all at the same (unindented) depth.
+  # The overall "any event" row is also unindented; a group_skip spacer (empty
+  # label) separates it from the PT list, so filter blanks before the setequal.
   expect_true(all(!startsWith(disp$label, "  ")))
   expect_setequal(
-    disp$label,
+    disp$label[nzchar(disp$label)],
     c("Subjects with any adverse event", "AF", "Nausea", "Vomiting")
   )
 })
@@ -338,6 +339,44 @@ test_that("occurrence: the any-event overall row is ON by default, population-N 
   expect_equal(ov$A, "2 (50.0)")
   expect_equal(ov$B, "1 (25.0)")
   expect_equal(ov$C, "2 (50.0)")
+})
+
+test_that("occurrence: the any-event overall row gets a group_skip spacer before the first SOC", {
+  # Regression (2026-07-09): the overall row was rbind-ed on OUTSIDE the block
+  # structure, AFTER .skip_blocks ran, so it never got a blank spacer before
+  # the first SOC block -- though every SOC block is separated from the next.
+  # It is now a first-class block, so the shared group_skip spacer separates it
+  # from the first SOC exactly as the SOC blocks are separated from each other.
+  dir <- withr::local_tempdir()
+  con <- .occ_catalog(dir)
+  withr::defer(engine_close(con))
+
+  obj <- .occ_object() # SOC>PT; overall_row ON, group_skip ON (defaults)
+  disp <- render_display(build_ard(con, obj), obj)
+
+  expect_equal(disp$label[[1L]], "Subjects with any adverse event")
+  # Row 2 is a blank spacer: empty label AND empty arm cells (not the first SOC).
+  expect_identical(disp$label[[2L]], "")
+  expect_true(all(unlist(disp[2L, c("A", "B", "C")]) == ""))
+  # The first row after the spacer is an unindented SOC header, not a PT child.
+  expect_true(nzchar(disp$label[[3L]]))
+  expect_false(startsWith(disp$label[[3L]], "  "))
+})
+
+test_that("occurrence: group_skip = FALSE leaves NO blank after the overall row", {
+  # Symmetric with the SOC blocks: disabling the spacer puts the overall row
+  # directly above the first SOC, with no empty rows anywhere in the frame.
+  dir <- withr::local_tempdir()
+  con <- .occ_catalog(dir)
+  withr::defer(engine_close(con))
+
+  obj <- .occ_object(options = list(group_skip = FALSE))
+  disp <- render_display(build_ard(con, obj), obj)
+
+  expect_equal(disp$label[[1L]], "Subjects with any adverse event")
+  # No spacer: row 2 is the first (non-empty) SOC header.
+  expect_true(nzchar(disp$label[[2L]]))
+  expect_false(any(disp$label == "" & disp$A == ""))
 })
 
 test_that("occurrence: overall_row = FALSE drops the row AND the ARD bucket", {

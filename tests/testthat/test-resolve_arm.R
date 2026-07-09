@@ -109,6 +109,19 @@ test_that("resolve_arm: default arm_mode is planned when options$arm_mode is uns
   expect_identical(resolve_arm(.arm_obj("ADSL"), con), "TRT01P")
 })
 
+test_that("resolve_arm: an explicit mode arg wins over options$arm_mode", {
+  dir <- withr::local_tempdir()
+  con <- .arm_catalog(dir)
+  withr::defer(engine_close(con))
+  # options say planned, but the caller passes an already-resolved mode (e.g.
+  # from a population basis) -> the mode arg drives the rule table.
+  obj <- .arm_obj("ADSL", list(arm_mode = "planned"))
+  expect_identical(resolve_arm(obj, con, mode = "actual"), "TRT01A")
+  expect_identical(resolve_arm(obj, con, mode = "planned"), "TRT01P")
+  # mode = NULL keeps the legacy options read.
+  expect_identical(resolve_arm(obj, con, mode = NULL), "TRT01P")
+})
+
 test_that("resolve_arm(role = 'pop') reads options$population as the denominator dataset", {
   dir <- withr::local_tempdir()
   con <- .arm_catalog(dir)

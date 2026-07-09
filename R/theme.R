@@ -26,10 +26,11 @@
   show_header_n = TRUE,
   header_n_format = "(N={n})"
 )
-# Estimand (`arm_mode`) is a PER-OUTPUT setting (`options$arm_mode`), not a
-# study-level toggle -- safety outputs use actual treatment, efficacy planned,
-# and each output picks. Generators seed the natural default (occurrence ->
-# actual; every other generator -> planned).
+# Estimand is PER-OUTPUT, resolved by `.estimand_mode()`: the per-output
+# `options$arm_mode` toggle ("actual"/"planned") wins; else the bound analysis
+# set's `basis` (`theme$populations[[id]]$basis`, seeded at Setup -- safety ->
+# actual, efficacy -> planned); else the generator convention (occurrence ->
+# actual, every other -> planned). There is no study-level estimand toggle.
 
 .SPEC_LAYOUT <- list(
   header_n = TRUE,
@@ -101,9 +102,9 @@
 
 # Treatment: `trtvar` / `trtvarn` name the analysis-treatment column pair,
 # and `arms` is an ordered list of `list(level_n = <int>, label = <chr>)`
-# rows -- the arframe Setup Treatment section writes here. Every GSK
-# ts_setup and BMS autoexec.sas parallels this shape (R_TRTVAR/R_TRTFMT,
-# TrtLab1/2/T + MDRGSRTF).
+# rows -- the arframe Setup Treatment section writes here. This mirrors the
+# treatment-setup metadata a SAS TFL pipeline keeps in a study setup file:
+# the treatment-variable name, its format, and the ordered arm labels.
 .SPEC_TREATMENT <- list(
   trtvar = "TRT01P",
   trtvarn = "TRT01PN",
@@ -125,7 +126,8 @@
 # Footnote register: a keyword -> text lookup. A footnote entry starting
 # with `@KEY` on any output is expanded to the registered text at render
 # time; unregistered `@KEY` passes through as a literal (never silently
-# dropped). BMS QC_MasterFile.xlsm's Footnote sheet is the pattern.
+# dropped). Mirrors a study footnote register (the keyword -> text
+# lookup a SAS TFL QC workbook keeps on its footnote sheet).
 .SPEC_FOOTNOTES <- list()
 
 .SPEC_THEME <- list(

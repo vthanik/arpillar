@@ -166,6 +166,74 @@ test_that("show_missing default is 'never'; 'auto'/'always' opt the Missing row 
   )
 })
 
+test_that(".item_missing_override reads the synthetic sentinel: TRUE / FALSE / NA", {
+  sentinel <- arpillar:::.MISSING_LEVEL_VALUE
+  f <- arpillar:::.item_missing_override
+  expect_true(f(list(list(value = sentinel, include = TRUE))))
+  expect_false(f(list(list(value = sentinel, include = FALSE))))
+  expect_true(is.na(f(list()))) # no synthetic entry
+  expect_true(is.na(f(list(list(value = "M", include = TRUE))))) # ordinary level only
+})
+
+test_that("per-variable Missing override (synthetic level) beats the study show_missing rule", {
+  # A synthetic `__ARF_MISSING__` entry in SEX's @levels forces the Missing row
+  # ON (include = TRUE) or OFF (include = FALSE) regardless of the study rule.
+  # Fixture: SEX missing for S03 (arm A) -> Missing cell 4 - 3 = 1 -> 25.0.
+  dir <- withr::local_tempdir()
+  pq <- .write_adsl(dir)
+  con <- engine_open()
+  withr::defer(engine_close(con))
+  register_dataset(con, "ADSL", pq)
+
+  sentinel <- arpillar:::.MISSING_LEVEL_VALUE
+  obj_with <- function(include) {
+    object(
+      id = "t1",
+      type = "summary",
+      dataset = "ADSL",
+      title = "Demographics",
+      roles = list(
+        role(slot = "treatment", items = list(data_item(name = "TRT01P"))),
+        role(
+          slot = "summarize",
+          items = list(
+            data_item(
+              name = "AGE",
+              label = "Age (years)",
+              role_type = "measure"
+            ),
+            data_item(
+              name = "SEX",
+              label = "Sex",
+              role_type = "category",
+              levels = list(list(value = sentinel, include = include))
+            )
+          )
+        )
+      )
+    )
+  }
+  cat_theme <- function(mode) {
+    list(summaries = list(categorical = list(show_missing = mode)))
+  }
+
+  # include = TRUE forces the Missing row ON even under the study rule "never".
+  on <- obj_with(TRUE)
+  disp_on <- render_display(build_ard(con, on), on) # empty theme -> "never"
+  miss <- disp_on[disp_on$stat_label == "Missing", ]
+  expect_equal(nrow(miss), 1L)
+  expect_equal(miss$A, "1 (25.0)")
+
+  # include = FALSE forces it OFF even under the study rule "always".
+  off <- obj_with(FALSE)
+  disp_off <- render_display(build_ard(con, off), off, cat_theme("always"))
+  expect_false("Missing" %in% disp_off$stat_label)
+
+  # The sentinel never leaks into a rendered data row (stub or group).
+  expect_false(any(grepl(sentinel, disp_on$stat_label, fixed = TRUE)))
+  expect_false(any(grepl(sentinel, disp_on$group, fixed = TRUE)))
+})
+
 test_that("summarize ORDER (AGE before SEX) is preserved in the display rows", {
   dir <- withr::local_tempdir()
   pq <- .write_adsl(dir)

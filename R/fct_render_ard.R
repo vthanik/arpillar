@@ -120,22 +120,35 @@ build_ard <- function(con, object, theme = list()) {
     return(.build_ard_occurrence(con, object, theme))
   }
 
-  arm <- .arm_var(object, catalog = con)
+  arm <- .arm_var(object, catalog = con, theme = theme)
   items <- .summarize_items(object)
   page_by <- .page_by_opt(object)
-  # A variable cannot be a page split AND a summarized row block at once
-  # (cards rejects the duplicated column); paging by it removes its rows,
-  # the standard submission convention.
+  by_vars <- vapply(.by_items(object), function(it) it@name, character(1))
+  if (length(by_vars) > 0L && !is.null(page_by)) {
+    cli::cli_abort(
+      c(
+        "Cannot combine a page split with nested {.val by} grouping.",
+        "x" = "Both {.arg page_by} and a {.val by} role are set on this output.",
+        "i" = "Use one or the other; nested {.val by} within pages is not supported yet."
+      ),
+      class = "arpillar_error_input",
+      call = rlang::caller_env()
+    )
+  }
+  # A variable cannot be a page split / `by` split AND a summarized row block at
+  # once (cards rejects the duplicated column); splitting by it removes its
+  # rows, the standard submission convention.
   items <- .drop_page_by_item(items, page_by)
+  items <- .drop_by_items(items, by_vars)
   vars <- vapply(items, function(it) it@name, character(1))
 
   # The bound analysis set's row filter is ANDed on top of the output's own
   # filters (empty theme -> no set filter -> byte-identical to the legacy pull).
   pop <- resolve_population(object, theme)
 
-  # Column visibility: pull only the arm + summarize (+ page-by) columns,
+  # Column visibility: pull only the arm + summarize (+ page-by + by) columns,
   # scoped by the output + population filters. Nothing else leaves DuckDB.
-  needed <- unique(c(arm, vars, page_by))
+  needed <- unique(c(arm, vars, page_by, by_vars))
   data <- .collect_filtered(
     con,
     object@dataset,
@@ -147,8 +160,8 @@ build_ard <- function(con, object, theme = list()) {
   build <- function(dat) {
     switch(
       object@type,
-      summary = .ard_summary(dat, items, arm, page_by),
-      crosstab = .ard_crosstab(dat, items, arm, page_by),
+      summary = .ard_summary(dat, items, arm, page_by, by_vars),
+      crosstab = .ard_crosstab(dat, items, arm, page_by, by_vars),
       cli::cli_abort(
         c(
           "Cannot build an ARD for this output.",
@@ -204,7 +217,7 @@ build_ard <- function(con, object, theme = list()) {
   # would resolve against the unregistered set id and diverge from the frame the
   # denominator actually pulls from.
   pop_dataset <- .resolve_pop_dataset(con, pop, theme)
-  arm <- .arm_var(object, catalog = con)
+  arm <- .arm_var(object, catalog = con, theme = theme)
   pop_arm <- .pop_arm_var(
     object,
     catalog = con,
@@ -262,10 +275,11 @@ build_ard <- function(con, object, theme = list()) {
 }
 
 #' The subject-level denominator arm column: `options$pop_arm` override, else
-#' `resolve_arm(role = "pop")` when the output declares an estimand, else
-#' `fallback` (the analysis arm -- historic behavior). `pop_dataset` is the
-#' already-resolved denominator frame the arm probe must match; `theme` is only
-#' consulted when `pop_dataset` is NULL.
+#' the estimand's subject-family column (`resolve_arm(role = "pop")`) when the
+#' role is a standard family AND that column EXISTS in the denominator frame,
+#' else `fallback` (the analysis arm -- historic behavior). `pop_dataset` is the
+#' already-resolved denominator frame the arm probe + existence check must
+#' match. A custom arm var (DOSGRP) or a missing counterpart keeps `fallback`.
 #' @noRd
 .pop_arm_var <- function(
   object,
@@ -279,17 +293,22 @@ build_ard <- function(con, object, theme = list()) {
   if (.usable(ovr)) {
     return(as.character(ovr)[[1L]])
   }
-  if (!is.null(catalog) && .usable(object@options[["arm_mode"]])) {
-    v <- resolve_arm(
-      object,
-      catalog,
-      role = "pop",
-      theme = theme,
-      pop_dataset = pop_dataset
-    )
-    if (.usable(v)) {
-      return(v)
-    }
+  r <- .find_role(object, c("treatment", "group"))
+  role <- if (!is.null(r) && length(r@items) == 1L) r@items[[1L]]@name else NULL
+  if (is.null(catalog) || is.null(role) || !.is_std_arm(role)) {
+    return(fallback)
+  }
+  mode <- .estimand_mode(object, theme)
+  v <- resolve_arm(
+    object,
+    catalog,
+    role = "pop",
+    theme = theme,
+    pop_dataset = pop_dataset,
+    mode = mode
+  )
+  if (.usable(v) && .column_present(catalog, pop_dataset, v)) {
+    return(as.character(v)[[1L]])
   }
   fallback
 }
@@ -304,9 +323,9 @@ build_ard <- function(con, object, theme = list()) {
 #' population N, not the non-missing count). `ard_stack(.by = arm)` splits every
 #' call by the treatment arm AND preserves the calls' appearance order.
 #' @noRd
-.ard_summary <- function(data, items, arm, page_by = NULL) {
+.ard_summary <- function(data, items, arm, page_by = NULL, by_vars = NULL) {
   quos <- lapply(items, function(it) .item_call(it, data))
-  .stack_by_arm(data, quos, arm, page_by)
+  .stack_by_arm(data, quos, arm, page_by, by_vars)
 }
 
 #' A 2-way categorical crosstab: the row category x the treatment arm.
@@ -314,7 +333,7 @@ build_ard <- function(con, object, theme = list()) {
 #' Same population-N percent base as the summary categorical leg. The row
 #' variable is the first (and here only) summarize category item.
 #' @noRd
-.ard_crosstab <- function(data, items, arm, page_by = NULL) {
+.ard_crosstab <- function(data, items, arm, page_by = NULL, by_vars = NULL) {
   cats <- Filter(function(it) it@role_type == "category", items)
   if (length(cats) == 0L) {
     cli::cli_abort(
@@ -328,7 +347,7 @@ build_ard <- function(con, object, theme = list()) {
     )
   }
   quos <- lapply(cats, function(it) .tabulate_call(it, data))
-  .stack_by_arm(data, quos, arm, page_by)
+  .stack_by_arm(data, quos, arm, page_by, by_vars)
 }
 
 #' A SOC>PT (or PT-only) subject-level AE incidence ARD.
@@ -412,8 +431,12 @@ build_ard <- function(con, object, theme = list()) {
 #' `ard_stack` preserves the quosures' appearance order and grafts the `.by`
 #' grouping onto each; the returned object is a `card` tibble.
 #' @noRd
-.stack_by_arm <- function(data, quos, arm, page_by = NULL) {
-  by_syms <- rlang::syms(c(arm, page_by))
+.stack_by_arm <- function(data, quos, arm, page_by = NULL, by_vars = NULL) {
+  # `.by` order fixes cards' group numbering by position: arm -> group1,
+  # page_by -> group2, then each nested `by` var -> group3, group4, ...
+  # NULL entries collapse out (`c(arm, NULL, NULL)` == `arm`), so an output
+  # with neither page_by nor `by` stacks `.by = c(arm)` -- byte-identical.
+  by_syms <- rlang::syms(c(arm, page_by, by_vars))
   rlang::inject(cards::ard_stack(data, !!!quos, .by = c(!!!by_syms)))
 }
 
@@ -453,23 +476,73 @@ build_ard <- function(con, object, theme = list()) {
 
 # ---- role extraction ------------------------------------------------------
 
+#' Is a name a standard CDISC actual/planned arm family member?
+#'
+#' TRUE only for the four columns the `resolve_arm()` rule table derives across
+#' dataset kinds: `TRT01A`/`TRT01P` (subject) and `TRTA`/`TRTP` (event). Any
+#' other name (ARM, ACTARM, DOSGRP, TRT02A, a numeric `*N` code) has no
+#' actual/planned counterpart the engine can invent, so `.arm_var()` keeps the
+#' Roles pick verbatim -- a custom treatment variable is never rewritten.
+#' @noRd
+.is_std_arm <- function(v) {
+  is.character(v) && length(v) == 1L && !is.na(v) && grepl("^TRT(01)?[AP]$", v)
+}
+
+#' The per-output estimand: `"actual"` or `"planned"`, never NA.
+#'
+#' Precedence: an explicit `options$arm_mode` toggle ("actual"/"planned") wins;
+#' else the bound population's `basis` (Setup > Analysis sets); else the
+#' generator convention (occurrence -> actual, every other -> planned). An
+#' `arm_mode` of `"auto"` (or any non-actual/planned value) is treated as unset,
+#' so the toggle's default state defers to the population. The generator
+#' fallback reproduces the historical per-generator preset seed, so an output
+#' that binds no basis renders byte-identically to before this resolver.
+#' @noRd
+.estimand_mode <- function(object, theme = list()) {
+  m <- object@options[["arm_mode"]]
+  if (.usable(m) && as.character(m)[[1L]] %in% c("actual", "planned")) {
+    return(as.character(m)[[1L]])
+  }
+  b <- resolve_population(object, theme)$basis
+  if (.usable(b) && as.character(b)[[1L]] %in% c("actual", "planned")) {
+    return(as.character(b)[[1L]])
+  }
+  if (identical(object@type, "occurrence")) "actual" else "planned"
+}
+
+#' Does `column` exist in `dataset`? FALSE without a catalog (render_display
+#' path) or on any probe error -- the caller then keeps the role var, never
+#' resolving to a column the pull would fail on.
+#' @noRd
+.column_present <- function(catalog, dataset, column) {
+  if (is.null(catalog) || !.usable(dataset) || !.usable(column)) {
+    return(FALSE)
+  }
+  cols <- tryCatch(
+    data_items(catalog, as.character(dataset)[[1L]])$name,
+    error = function(e) character(0)
+  )
+  as.character(column)[[1L]] %in% cols
+}
+
 #' The single treatment/group arm variable, or abort.
 #'
-#' Three-tier resolution:
-#'   1. `options$arm` -- an explicit raw override wins.
-#'   2. `resolve_arm(object, catalog)` when `catalog` is available and the
-#'      output declares an estimand (`options$arm_mode`) -- CDISC rule table
-#'      picks the column name from dataset kind x mode.
-#'   3. Treatment-role fallback -- the slot's first item name. This is what
-#'      arpillar has always returned; it stays authoritative when nothing
-#'      upstream has an opinion.
+#' Precedence:
+#'   1. `options$arm` -- an explicit raw column override wins.
+#'   2. The Roles pick verbatim when there is no catalog to verify against, or
+#'      the pick is NOT a standard actual/planned family (`.is_std_arm()`) --
+#'      a custom arm var (DOSGRP) is never rewritten.
+#'   3. Otherwise the estimand (`.estimand_mode()`) drives the `resolve_arm()`
+#'      rule table; its column is adopted only when it DIFFERS from the role var
+#'      AND EXISTS in the dataset. This is what lets a role of `TRT01P` render as
+#'      `TRTA` on an event frame that carries only `TRTA`, while never inventing
+#'      a column the pull would then fail on.
 #'
-#' `catalog = NULL` skips (2) and falls to (3) -- render_display path.
-#' `build_ard` passes `con` so its arm var reflects the estimand; the
-#' resolved value is then stamped on the returned ARD (`attr(ard, "arm_var")`)
-#' so render_display sees the same column name without needing catalog.
+#' `catalog = NULL` (render_display) always yields the role var; `build_ard`
+#' passes `con` + `theme` and stamps the resolved name on the ARD
+#' (`attr(ard, "arm_var")`) so render_display sees the same column.
 #' @noRd
-.arm_var <- function(object, catalog = NULL) {
+.arm_var <- function(object, catalog = NULL, theme = list()) {
   # `[[` (exact match) not `$` (partial match): `options$arm` silently
   # matches `options$arm_mode`, so a preset that only sets `arm_mode`
   # would be read as if it had set `arm` too -- and take the literal
@@ -477,12 +550,6 @@ build_ard <- function(con, object, theme = list()) {
   ovr <- object@options[["arm"]]
   if (.usable(ovr)) {
     return(as.character(ovr)[[1L]])
-  }
-  if (!is.null(catalog) && .usable(object@options[["arm_mode"]])) {
-    v <- resolve_arm(object, catalog)
-    if (.usable(v)) {
-      return(v)
-    }
   }
   r <- .find_role(object, c("treatment", "group"))
   if (is.null(r)) {
@@ -507,7 +574,23 @@ build_ard <- function(con, object, theme = list()) {
       call = rlang::caller_env(2L)
     )
   }
-  r@items[[1L]]@name
+  role <- r@items[[1L]]@name
+  # A custom arm var, or no catalog to verify against: the Roles pick stands.
+  if (is.null(catalog) || !.is_std_arm(role)) {
+    return(role)
+  }
+  # Standard family: let the estimand steer the rule table, but adopt its
+  # column only when it both differs from the role var and actually exists.
+  mode <- .estimand_mode(object, theme)
+  cand <- resolve_arm(object, catalog, mode = mode)
+  if (
+    .usable(cand) &&
+      !identical(as.character(cand)[[1L]], role) &&
+      .column_present(catalog, object@dataset, cand)
+  ) {
+    return(as.character(cand)[[1L]])
+  }
+  role
 }
 
 #' The ordered summarize items, or abort when the role is empty/absent.
@@ -563,6 +646,55 @@ build_ard <- function(con, object, theme = list()) {
     )
   }
   r@items
+}
+
+#' The ordered `by` items for a summary/crosstab output: nested row-grouping
+#' variables (Parameter, Visit, ...), or an empty list when the optional `by`
+#' role is absent. Order is the nesting order (item 1 = outermost band). Capped
+#' at 3 levels in v1 (the display walk + sort key are the only depth-bound
+#' code); >3 aborts, mirroring the occurrence hierarchy cap.
+#' @noRd
+.by_items <- function(object) {
+  r <- .find_role(object, "by")
+  if (is.null(r) || length(r@items) == 0L) {
+    return(list())
+  }
+  if (length(r@items) > 3L) {
+    cli::cli_abort(
+      c(
+        "Cannot build an ARD.",
+        "x" = "The {.val by} role holds {length(r@items)} levels.",
+        "i" = "1 to 3 nested {.val by} levels are supported; use fewer."
+      ),
+      class = "arpillar_error_input",
+      call = rlang::caller_env(2L)
+    )
+  }
+  r@items
+}
+
+#' Drop any summarize item that is ALSO a `by` grouping variable -- it becomes a
+#' `.by` split, and cards rejects a variable that is both a split and a
+#' summarized column (the same reason `.drop_page_by_item` exists). Aborts if it
+#' would leave no summarize block at all.
+#' @noRd
+.drop_by_items <- function(items, by_vars) {
+  if (length(by_vars) == 0L) {
+    return(items)
+  }
+  kept <- Filter(function(it) !(it@name %in% by_vars), items)
+  if (length(kept) == 0L) {
+    cli::cli_abort(
+      c(
+        "Cannot group by the only summarize variable.",
+        "x" = "Every summarize item is also a {.val by} grouping variable.",
+        "i" = "Add a summarize variable, or remove it from the {.val by} role."
+      ),
+      class = "arpillar_error_input",
+      call = rlang::caller_env()
+    )
+  }
+  kept
 }
 
 #' The subject-level denominator dataset for an occurrence output.

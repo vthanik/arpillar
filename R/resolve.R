@@ -76,6 +76,11 @@ resolve_option <- function(object, theme, key, theme_path, engine_default) {
 #'   structure probe matches the frame the denominator actually pulls from --
 #'   otherwise an orphan set id probes a different (unregistered) name and the
 #'   two diverge. NULL falls back to the analysis-set lookup.
+#' @param mode *Pre-resolved estimand.* `<character(1)> | NULL: default NULL`.
+#'   One of `"actual"` / `"planned"`. When supplied it wins over
+#'   `options$arm_mode`, so a caller that resolved the estimand from a
+#'   population `basis` (see `.estimand_mode()`) can drive the rule table
+#'   directly. NULL keeps the legacy `options$arm_mode %||% "planned"` read.
 #'
 #' @return *`<character(1)>` or NULL.* The resolved arm column; NULL when no
 #'   dataset is registered and no override is set.
@@ -86,7 +91,8 @@ resolve_arm <- function(
   catalog = NULL,
   role = c("analysis", "pop"),
   theme = list(),
-  pop_dataset = NULL
+  pop_dataset = NULL,
+  mode = NULL
 ) {
   role <- match.arg(role)
   override_key <- if (role == "pop") "pop_arm" else "arm"
@@ -94,7 +100,12 @@ resolve_arm <- function(
   if (.usable(v)) {
     return(as.character(v)[[1L]])
   }
-  mode <- object@options$arm_mode %||% "planned"
+  # `mode` lets the caller pass an already-resolved estimand (from a population
+  # basis or generator fallback -- see `.estimand_mode()`); NULL preserves the
+  # legacy read of `options$arm_mode` (planned default) for direct callers.
+  if (is.null(mode)) {
+    mode <- object@options$arm_mode %||% "planned"
+  }
   suffix <- if (identical(mode, "actual")) "A" else "P"
   ds <- if (role == "pop") {
     if (.usable(pop_dataset)) {
@@ -144,10 +155,12 @@ resolve_arm <- function(
 #'   `report@theme`; supplies `default_population` and the `populations`
 #'   register. An empty theme resolves only a legacy-literal binding.
 #'
-#' @return *`<list>`.* Four fields: `id` (the resolved set id, or `NA` when no
+#' @return *`<list>`.* Five fields: `id` (the resolved set id, or `NA` when no
 #'   population is bound), `label` (the set's display label, or `NA`), `dataset`
-#'   (the set's subject-level dataset, the legacy literal, or `NULL`), and
-#'   `filter` (the compiled `list(column, op, value)` predicates, or `list()`).
+#'   (the set's subject-level dataset, the legacy literal, or `NULL`), `filter`
+#'   (the compiled `list(column, op, value)` predicates, or `list()`), and
+#'   `basis` (the estimand the set implies -- `"actual"` / `"planned"` -- or
+#'   `NA` when the set declares none).
 #'
 #' @examples
 #' # ---- Example 1: a per-output binding resolves to its set record ----
@@ -195,7 +208,8 @@ resolve_population <- function(object, theme = list()) {
       id = NA_character_,
       label = NA_character_,
       dataset = NULL,
-      filter = list()
+      filter = list(),
+      basis = NA_character_
     ))
   }
   id <- as.character(id)[[1L]]
@@ -207,14 +221,18 @@ resolve_population <- function(object, theme = list()) {
       id = id,
       label = NA_character_,
       dataset = id,
-      filter = list()
+      filter = list(),
+      basis = NA_character_
     ))
   }
   list(
     id = id,
     label = set$label %||% NA_character_,
     dataset = set$dataset,
-    filter = .compile_filter(set$filter %||% "")
+    filter = .compile_filter(set$filter %||% ""),
+    # Estimand basis the analysis set implies ("actual"/"planned"); consumed by
+    # `.estimand_mode()`. Absent -> NA -> the generator fallback decides.
+    basis = set$basis %||% NA_character_
   )
 }
 

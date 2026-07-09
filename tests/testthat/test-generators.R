@@ -37,11 +37,11 @@ test_that("generator slot names match what the render legs extract", {
   # use those exact slot strings -- they are the render contract.
   expect_setequal(
     vapply(generator("summary")$slots, `[[`, "", "slot"),
-    c("treatment", "summarize")
+    c("treatment", "summarize", "by")
   )
   expect_setequal(
     vapply(generator("crosstab")$slots, `[[`, "", "slot"),
-    c("treatment", "summarize")
+    c("treatment", "summarize", "by")
   )
   expect_setequal(
     vapply(generator("line")$slots, `[[`, "", "slot"),
@@ -108,7 +108,10 @@ test_that("generators() has no leftover preset-flavored ids", {
 })
 
 test_that("option_schema still covers exactly the engine-consumed keys", {
-  expect_setequal(option_schema("summary")$key, c("decimals", "stats"))
+  expect_setequal(
+    option_schema("summary")$key,
+    c("decimals", "stats", "arm_mode", "stat_layout")
+  )
   expect_setequal(
     option_schema("line")$key,
     c(
@@ -148,8 +151,9 @@ test_that("option_schema still covers exactly the engine-consumed keys", {
   )
   expect_setequal(
     option_schema("occurrence")$key,
-    c("population", "hier_sort", "overall_row", "overall_label")
+    c("population", "hier_sort", "overall_row", "overall_label", "arm_mode")
   )
+  expect_setequal(option_schema("crosstab")$key, c("decimals", "arm_mode"))
   expect_error(option_schema("waterfall"), class = "arpillar_error_input")
 })
 
@@ -172,4 +176,7 @@ test_that("every schema default matches the engine default", {
   expect_identical(d(option_schema("summary"), "decimals"), 1L)
   expect_identical(d(option_schema("crosstab"), "decimals"), 1L)
   expect_identical(d(option_schema("occurrence"), "hier_sort"), "freq")
+  # The estimand toggle defaults to "auto" (defer to the population basis).
+  expect_identical(d(option_schema("summary"), "arm_mode"), "auto")
+  expect_identical(d(option_schema("occurrence"), "arm_mode"), "auto")
 })

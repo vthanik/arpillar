@@ -15,10 +15,12 @@ resolve_population(object, theme = list())
 register. An empty theme resolves only a legacy-literal binding.}
 }
 \value{
-\emph{\verb{<list>}.} Four fields: \code{id} (the resolved set id, or \code{NA} when no
+\emph{\verb{<list>}.} Five fields: \code{id} (the resolved set id, or \code{NA} when no
 population is bound), \code{label} (the set's display label, or \code{NA}), \code{dataset}
-(the set's subject-level dataset, the legacy literal, or \code{NULL}), and
-\code{filter} (the compiled \code{list(column, op, value)} predicates, or \code{list()}).
+(the set's subject-level dataset, the legacy literal, or \code{NULL}), \code{filter}
+(the compiled \code{list(column, op, value)} predicates, or \code{list()}), and
+\code{basis} (the estimand the set implies -- \code{"actual"} / \code{"planned"} -- or
+\code{NA} when the set declares none).
 }
 \description{
 Resolves \code{object@options$population} to the analysis set it names: the

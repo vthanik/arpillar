@@ -161,8 +161,12 @@ render_display <- function(ard, object, theme = list()) {
   arm_var <- attr(d, "arm_var") %||% .arm_var(object)
   arms <- .apply_arm_levels(.arm_levels(d, arm_var), .arm_item_levels(object))
   pb <- .page_by_opt(object)
-  # Mirror build_ard(): the page-by variable has no row block of its own.
+  # Mirror build_ard(): the page-by / by variables have no row block of their
+  # own (they are `.by` splits, not summarized columns).
   items <- .drop_page_by_item(.summarize_items(object), pb)
+  by_items <- .by_items(object)
+  by_vars <- vapply(by_items, function(it) it@name, character(1))
+  items <- .drop_by_items(items, by_vars)
   decimals <- .decimals_opt(object, theme)
   # The per-variable observed precision (build_ard's stamp) is the T-103 base
   # when no explicit study/output/variable dp override is set.
@@ -183,6 +187,35 @@ render_display <- function(ard, object, theme = list()) {
     out <- do.call(rbind, c(blocks, list(stringsAsFactors = FALSE)))
     rownames(out) <- NULL
     out
+  }
+
+  # Statistics-as-columns (Capability 2): each measure becomes a spanned column
+  # GROUP (Value | Percent Change ...) with stats as columns and arms as the
+  # outer spanner tier; rows are the by-level combinations (or a single row when
+  # no `by`). A DISPLAY pivot only -- same ARD. Falls through to the rows path
+  # when no measure is present. Default "rows" -> this branch is skipped ->
+  # byte-identical.
+  if (identical(.chr1_opt(object, "stat_layout"), "columns")) {
+    scf <- .stat_columns_frame(
+      d,
+      object,
+      items,
+      arms,
+      decimals,
+      stats,
+      by_items
+    )
+    if (!is.null(scf)) {
+      return(scf)
+    }
+  }
+
+  # Nested `by` (Capability 1): one wide block per by-level combination, each
+  # tagged with its `.by1..byN` group columns -- tabular renders them as nested
+  # header-row bands (Parameter > Visit > ...). Mutually exclusive with page_by
+  # (build_ard guards), so group positions are clean. Empty `by` skips this.
+  if (length(by_vars) > 0L) {
+    return(.by_nested_frame(d, by_items, items, build_wide))
   }
 
   # page_by (HEAVY): one wide block per page level, stacked with a
@@ -236,6 +269,222 @@ render_display <- function(ard, object, theme = list()) {
 .page_slice <- function(d, p) {
   g <- .g2_chr(d)
   d[!is.na(g) & g == p, , drop = FALSE]
+}
+
+# ---- nested `by` helpers ---------------------------------------------------
+
+#' Unwrap any cards group column (`group2`, `group3_level`, ...) -- a list
+#' column of length-1 vectors -- to a plain character vector, NA where absent.
+#' @noRd
+.grp_lvl_chr <- function(d, col) {
+  if (!col %in% names(d)) {
+    return(rep(NA_character_, nrow(d)))
+  }
+  vapply(
+    d[[col]],
+    function(x) if (length(x)) as.character(x[[1L]]) else NA_character_,
+    character(1)
+  )
+}
+
+#' Which `groupK_level` column carries the `by` variable `bv`? cards numbers
+#' `.by` grouping positionally (arm = group1, then page_by, then each `by`
+#' var), so a page_by shifts the `by` vars' positions -- resolve by the group
+#' NAME column instead. `NA` when the var is not a grouping column.
+#' @noRd
+.by_level_col <- function(d, bv) {
+  k <- 2L
+  repeat {
+    name_col <- paste0("group", k)
+    if (!name_col %in% names(d)) {
+      return(NA_character_)
+    }
+    nm <- .grp_lvl_chr(d, name_col)
+    if (any(!is.na(nm) & nm == bv)) {
+      return(paste0("group", k, "_level"))
+    }
+    k <- k + 1L
+  }
+}
+
+#' The ordered, nested list of `by`-level combinations present in the ARD, one
+#' character vector per combination (length = number of `by` vars). Order is
+#' NESTED APPEARANCE: outer var's first-seen order, inner var's first-seen order
+#' within each outer level -- so each combination's rows form a contiguous run
+#' (tabular's group engine detects run-length transitions; it does not sort).
+#' @noRd
+.by_combos <- function(d, by_cols) {
+  cols <- lapply(by_cols, function(c) .grp_lvl_chr(d, c))
+  keep <- Reduce(`&`, lapply(cols, function(v) !is.na(v)))
+  cols <- lapply(cols, function(v) v[keep])
+  if (length(cols[[1L]]) == 0L) {
+    return(list())
+  }
+  key <- do.call(paste, c(cols, list(sep = "\r")))
+  first <- !duplicated(key)
+  uniq <- lapply(cols, function(v) v[first])
+  # Rank each level by first appearance within its column, then order the
+  # unique combinations lexicographically by those ranks (outer var dominant).
+  ranks <- lapply(cols, function(v) match(v[first], unique(v)))
+  ord <- do.call(order, ranks)
+  lapply(ord, function(i) vapply(uniq, function(cc) cc[[i]], character(1)))
+}
+
+#' The ARD rows matching one `by`-level combination (all `by_cols` equal).
+#' @noRd
+.by_slice <- function(d, by_cols, combo) {
+  sel <- rep(TRUE, nrow(d))
+  for (k in seq_along(by_cols)) {
+    v <- .grp_lvl_chr(d, by_cols[[k]])
+    sel <- sel & !is.na(v) & v == combo[[k]]
+  }
+  d[sel, , drop = FALSE]
+}
+
+#' Build the nested-`by` wide frame: `build_wide()` (the summarize-item block
+#' builder) run once per by-level combination, each slice tagged with reserved
+#' `.by1..byN` group columns moved to the front (outer = leftmost). Carries an
+#' `attr(., "by_cols")` map (frame column -> by-var label) that `render_spec()`
+#' reads to configure the group columns and exclude them from the arm set.
+#' @noRd
+.by_nested_frame <- function(d, by_items, items, build_wide) {
+  by_vars <- vapply(by_items, function(it) it@name, character(1))
+  by_labels <- vapply(by_items, function(it) .item_label(it), character(1))
+  by_cols <- vapply(by_vars, function(v) .by_level_col(d, v), character(1))
+  combos <- .by_combos(d, by_cols)
+  if (length(combos) == 0L) {
+    return(build_wide(d))
+  }
+  frames <- lapply(combos, function(combo) {
+    w <- build_wide(.by_slice(d, by_cols, combo))
+    for (k in seq_along(by_vars)) {
+      w[[paste0(".by", k)]] <- combo[[k]]
+    }
+    w
+  })
+  out <- do.call(rbind, c(frames, list(stringsAsFactors = FALSE)))
+  # O1: a lone measure's variable label is redundant with the title under an
+  # active `by` -- drop the `group` header so the stat_label leaf sits directly
+  # under the by-nesting. Keep it for categories or >=2 items (the variable
+  # then becomes an inner nesting level below the by vars).
+  if (length(items) == 1L && items[[1L]]@role_type == "measure") {
+    out$group <- NULL
+  }
+  by_frame_cols <- paste0(".by", seq_along(by_vars))
+  out <- out[,
+    c(by_frame_cols, setdiff(names(out), by_frame_cols)),
+    drop = FALSE
+  ]
+  rownames(out) <- NULL
+  attr(out, "by_cols") <- stats::setNames(by_labels, by_frame_cols)
+  out
+}
+
+# ---- statistics-as-columns (Capability 2) ---------------------------------
+
+#' Build the stats-as-columns wide frame: rows are the by-level combinations
+#' (or a single row without `by`); columns are one per (arm, measure, stat),
+#' ordered arm-outer so each (arm, measure) group is contiguous. Reserved names
+#' `.sc_<arm>_<measure>_<stat>`. Carries `attr(., "stat_cols")` -- the nested
+#' arm -> measure -> columns spanner plan + per-column stat labels -- and
+#' `attr(., "by_cols")` for the row stub. Returns NULL when no measure is
+#' present (caller falls back to the rows layout). Category items are ignored:
+#' the column layout is a measure (Value / Change) shape.
+#' @noRd
+.stat_columns_frame <- function(
+  d,
+  object,
+  items,
+  arms,
+  decimals,
+  stats,
+  by_items
+) {
+  measures <- Filter(function(it) it@role_type == "measure", items)
+  if (length(measures) == 0L) {
+    return(NULL)
+  }
+  by_vars <- vapply(by_items, function(it) it@name, character(1))
+  by_cols <- if (length(by_vars)) {
+    vapply(by_vars, function(v) .by_level_col(d, v), character(1))
+  } else {
+    character(0)
+  }
+  combos <- if (length(by_vars)) .by_combos(d, by_cols) else list(character(0))
+  if (length(combos) == 0L) {
+    combos <- list(character(0))
+  }
+
+  # Column plan: arm (outer) -> measure (spanner) -> stat (leaf column).
+  cn <- function(ai, mi, si) sprintf(".sc_%d_%d_%d", ai, mi, si)
+  col_names <- character(0)
+  col_labels <- character(0)
+  spanner <- list()
+  for (ai in seq_along(arms)) {
+    m_groups <- list()
+    for (mi in seq_along(measures)) {
+      m_cols <- vapply(
+        seq_along(stats),
+        function(si) cn(ai, mi, si),
+        character(1)
+      )
+      col_names <- c(col_names, m_cols)
+      col_labels <- c(
+        col_labels,
+        vapply(stats, function(s) s$label, character(1))
+      )
+      m_groups[[.item_label(measures[[mi]])]] <- m_cols
+    }
+    spanner[[arms[[ai]]]] <- m_groups
+  }
+
+  # One row per by-combination: fill every (arm, measure, stat) cell.
+  rows <- lapply(combos, function(combo) {
+    dc <- if (length(by_cols)) .by_slice(d, by_cols, combo) else d
+    cells <- stats::setNames(
+      as.list(rep(NA_character_, length(col_names))),
+      col_names
+    )
+    for (ai in seq_along(arms)) {
+      for (mi in seq_along(measures)) {
+        it <- measures[[mi]]
+        vd <- dc[dc$variable == it@name, ]
+        for (si in seq_along(stats)) {
+          cells[[cn(ai, mi, si)]] <- .fmt_measure_cell(
+            vd,
+            arms[[ai]],
+            stats[[si]]$parts,
+            decimals,
+            it@name
+          )
+        }
+      }
+    }
+    r <- as.data.frame(cells, stringsAsFactors = FALSE, check.names = FALSE)
+    for (k in seq_along(by_vars)) {
+      r[[paste0(".by", k)]] <- combo[[k]]
+    }
+    r
+  })
+  out <- do.call(rbind, c(rows, list(stringsAsFactors = FALSE)))
+  by_frame_cols <- if (length(by_vars)) {
+    paste0(".by", seq_along(by_vars))
+  } else {
+    character(0)
+  }
+  out <- out[, c(by_frame_cols, col_names), drop = FALSE]
+  rownames(out) <- NULL
+  if (length(by_vars)) {
+    attr(out, "by_cols") <- stats::setNames(
+      vapply(by_items, function(it) .item_label(it), character(1)),
+      by_frame_cols
+    )
+  }
+  attr(out, "stat_cols") <- list(
+    spanner = spanner,
+    col_labels = stats::setNames(col_labels, col_names)
+  )
+  out
 }
 
 # ---- per-item display blocks ----------------------------------------------
@@ -395,6 +644,28 @@ render_display <- function(ard, object, theme = list()) {
   .row(group_lab, missing_label, cells, arms)
 }
 
+#' The reserved sentinel `value` marking the synthetic "Missing" level in a
+#' `data_item@levels` list. It is NOT a data level -- it is a per-variable
+#' override of the study `show_missing` rule, edited in the Roles LEVELS pane
+#' (arframe) as one more level with an include checkbox. Kept in sync with
+#' arframe's `.MISSING_LEVEL_VALUE`.
+#' @noRd
+.MISSING_LEVEL_VALUE <- "__ARF_MISSING__"
+
+#' Per-variable Missing override read from a `data_item@levels` list. Returns
+#' `TRUE` (force the Missing row ON, regardless of the study rule), `FALSE`
+#' (force it OFF), or `NA` (no synthetic entry -- fall through to the study
+#' `show_missing` rule). `include = TRUE`/absent -> on; `include = FALSE` -> off.
+#' @noRd
+.item_missing_override <- function(meta) {
+  for (m in meta) {
+    if (identical(as.character(m$value), .MISSING_LEVEL_VALUE)) {
+      return(!isFALSE(m$include))
+    }
+  }
+  NA
+}
+
 #' A category block: an optional header count row, one row per level formatted
 #' per `level_format`, and an optional Missing row -- all tagged with
 #' "<item label><suffix>" as `group` so tabular emits that as the group header
@@ -431,6 +702,14 @@ render_display <- function(ard, object, theme = list()) {
     )
     .row(group_lab, lv$display[[j]], cells, arms)
   })
+  # Per-variable Missing override (a synthetic LEVELS entry) wins over the study
+  # rule; absent -> the study `show_missing` (Setup > Summaries).
+  override <- .item_missing_override(it@levels)
+  show_missing <- if (!is.na(override)) {
+    if (override) "always" else "never"
+  } else {
+    .chr_or(cat_rules$show_missing, "never")
+  }
   miss_row <- .cat_missing_row(
     vd,
     arms,
@@ -438,7 +717,7 @@ render_display <- function(ard, object, theme = list()) {
     group_lab,
     pct_dp,
     fmt,
-    .chr_or(cat_rules$show_missing, "never"),
+    show_missing,
     .chr_or(cat_rules$missing_label, "Missing")
   )
   blocks <- Filter(Negate(is.null), c(list(head_row), rows, list(miss_row)))
@@ -454,6 +733,12 @@ render_display <- function(ard, object, theme = list()) {
 #' or the literal).
 #' @noRd
 .resolve_levels <- function(observed, meta) {
+  # The synthetic Missing sentinel is a show_missing override, never a data
+  # level -- strip it before resolving the observed level set.
+  meta <- Filter(
+    function(m) !identical(as.character(m$value), .MISSING_LEVEL_VALUE),
+    meta
+  )
   if (length(meta) == 0L) {
     return(list(values = observed, display = observed))
   }
@@ -527,38 +812,38 @@ render_display <- function(ard, object, theme = list()) {
   hier_vars <- vapply(hier_items, function(it) it@name, character(1))
   sort_mode <- .hier_sort_opt(object)
 
-  body <- if (length(hier_vars) == 1L) {
-    .occ_flat_block(d, hier_vars[[1L]], arms, sort_mode)
+  soc_blocks <- if (length(hier_vars) == 1L) {
+    list(.occ_flat_block(d, hier_vars[[1L]], arms, sort_mode))
   } else {
-    .occ_nested_block(
-      d,
-      hier_vars[[1L]],
-      hier_vars[[2L]],
-      arms,
-      sort_mode,
-      skip = .group_skip_opt(object, theme)
-    )
+    .occ_nested_block(d, hier_vars[[1L]], hier_vars[[2L]], arms, sort_mode)
   }
-  .occ_prepend_overall(d, object, arms, body)
+  # The "any adverse event" overall row is its OWN block, so the shared
+  # group_skip spacer separates it from the first SOC exactly as it separates
+  # the SOC blocks from each other -- not bolted on after .skip_blocks has run.
+  overall <- .occ_overall_block(d, object, arms)
+  blocks <- c(if (is.null(overall)) NULL else list(overall), soc_blocks)
+  blocks <- .skip_blocks(blocks, arms, .group_skip_opt(object, theme))
+  do.call(rbind, c(blocks, list(stringsAsFactors = FALSE)))
 }
 
-#' Prepend the "Subjects with any adverse event" overall row (distinct subjects
-#' with >=1 event per arm) above the SOC/PT body. A no-op when `overall_row` is
-#' off, or when the ARD carries no `over_variables` bucket (e.g. an occurrence
-#' ARD built before this option, or empty event data) -- so the body is never
-#' lost. The row is a top-level (unindented) stub, formatted like a SOC row.
+#' The "Subjects with any adverse event" overall block: one top-level
+#' (unindented) row of distinct subjects with >=1 event per arm, formatted like
+#' a SOC row. Returns NULL when `overall_row` is off, or when the ARD carries no
+#' `over_variables` bucket (an occurrence ARD built before this option, or empty
+#' event data) -- so the caller simply omits the block, never losing the body.
+#' Returned as its OWN block so the shared group_skip spacer separates it from
+#' the first SOC (see `.occurrence_display()`).
 #' @noRd
-.occ_prepend_overall <- function(d, object, arms, body) {
+.occ_overall_block <- function(d, object, arms) {
   if (!.occ_overall_opt(object)) {
-    return(body)
+    return(NULL)
   }
   ov <- d[d$variable == .OCC_OVERALL_VAR, ]
   if (nrow(ov) == 0L) {
-    return(body)
+    return(NULL)
   }
   cells <- vapply(arms, function(a) .fmt_count_cell(ov, a, NULL), character(1))
-  row <- .row_flat(.occ_overall_label_opt(object), cells, arms)
-  rbind(row, body, stringsAsFactors = FALSE)
+  .row_flat(.occ_overall_label_opt(object), cells, arms)
 }
 
 #' A 1-level (PT-only) occurrence block: every row at the same depth,
@@ -575,8 +860,10 @@ render_display <- function(ard, object, theme = list()) {
   do.call(rbind, c(rows, list(stringsAsFactors = FALSE)))
 }
 
-#' A 2-level (SOC>PT) occurrence block: a header row per SOC, its own
-#' indented PT children immediately beneath it.
+#' The 2-level (SOC>PT) occurrence blocks: a LIST of per-SOC block frames, each
+#' a header row per SOC with its own indented PT children immediately beneath.
+#' The caller (`.occurrence_display()`) interleaves group_skip spacers and
+#' rbinds, so the overall "any event" block shares the SAME spacer mechanism.
 #'
 #' The SOC that a PT belongs to is NOT expressed as a column on the ARD's
 #' hierarchical rows in a way `.fmt_count_cell()`/`.occ_ordered_levels()` can
@@ -587,14 +874,7 @@ render_display <- function(ard, object, theme = list()) {
 #' impossible) rendering as an independent child row -- with its own per-SOC
 #' n(%) -- under EACH parent, instead of colliding on the shared PT name.
 #' @noRd
-.occ_nested_block <- function(
-  d,
-  soc_var,
-  pt_var,
-  arms,
-  sort_mode,
-  skip = TRUE
-) {
+.occ_nested_block <- function(d, soc_var, pt_var, arms, sort_mode) {
   soc_d <- d[d$variable == soc_var, ]
   pt_d <- d[d$variable == pt_var, ]
   parent <- .occ_parent_map(d, soc_var, pt_var)
@@ -621,8 +901,7 @@ render_display <- function(ard, object, theme = list()) {
     })
     do.call(rbind, c(list(header), pt_rows, list(stringsAsFactors = FALSE)))
   })
-  blocks <- .skip_blocks(blocks, arms, skip)
-  do.call(rbind, c(blocks, list(stringsAsFactors = FALSE)))
+  blocks
 }
 
 #' The child (SOC, PT) pairs, derived from the ARD's own hierarchical rows.
@@ -1344,7 +1623,19 @@ render_display <- function(ard, object, theme = list()) {
 #' @export
 render_spec <- function(ard, object, theme = list()) {
   disp <- render_display(ard, object, theme)
-  arms <- setdiff(names(disp), c("label", "group", "stat_label", ".page"))
+  # Statistics-as-columns (Capability 2) has its own tabular assembly: the data
+  # columns are (arm x measure x stat), spanned arm > measure, not arm columns.
+  stat_cols <- attr(disp, "stat_cols")
+  if (!is.null(stat_cols)) {
+    return(.render_stat_columns_spec(disp, object, theme, stat_cols))
+  }
+  # Nested `by` group columns (`.by1..byN`) are stub columns, not arms: exclude
+  # them from the arm set alongside the other reserved stub names.
+  by_cols <- attr(disp, "by_cols")
+  arms <- setdiff(
+    names(disp),
+    c("label", "group", "stat_label", ".page", names(by_cols))
+  )
   d <- as.data.frame(ard)
 
   spec <- tabular::tabular(
@@ -1360,10 +1651,56 @@ render_spec <- function(ard, object, theme = list()) {
     arms,
     .header_n_labels(d, object, arms, theme),
     object,
-    theme
+    theme,
+    by_cols
   )
   spec <- .apply_spans(spec, object, arms)
   spec <- .apply_subgroup(spec, object, d, disp)
+  spec <- .apply_panels(spec, object)
+  .pin_col_widths(spec, .printable_width_in(object, theme))
+}
+
+#' Assemble the tabular spec for a stats-as-columns frame (Capability 2): the
+#' by-level stub columns, one decimal-aligned column per (arm, measure, stat)
+#' labelled with its stat, and nested `arm > measure` spanning headers. The
+#' by group columns come first (outer = leftmost); the stat columns follow in
+#' the frame's own (arm-outer) order so each spanner band is contiguous.
+#' @noRd
+.render_stat_columns_spec <- function(disp, object, theme, stat_cols) {
+  by_cols <- attr(disp, "by_cols")
+  spec <- tabular::tabular(
+    disp,
+    titles = .rtf_titles(object),
+    footnotes = .rtf_footnotes(object)
+  )
+  spec <- .apply_preset(spec, object, theme)
+
+  skip_off <- !.group_skip_opt(object, theme)
+  by_specs <- list()
+  for (bn in names(by_cols)) {
+    args <- list(
+      usage = "group",
+      group_display = "header_row",
+      label = as.character(by_cols[[bn]])
+    )
+    if (skip_off) {
+      args$group_skip <- FALSE
+    }
+    by_specs[[bn]] <- do.call(tabular::col_spec, args)
+  }
+  labels <- stat_cols$col_labels
+  stat_specs <- stats::setNames(
+    lapply(names(labels), function(cn) {
+      tabular::col_spec(label = as.character(labels[[cn]]), align = "decimal")
+    }),
+    names(labels)
+  )
+  spec <- do.call(tabular::cols, c(list(spec), by_specs, stat_specs))
+
+  # Nested arm > measure spanners: `headers("Placebo" = list("Value" = cols,
+  # "Change" = cols), "Drug" = ...)` -- tabular nests a named-list value.
+  spec <- do.call(tabular::headers, c(list(spec), stat_cols$spanner))
+
   spec <- .apply_panels(spec, object)
   .pin_col_widths(spec, .printable_width_in(object, theme))
 }
@@ -1446,7 +1783,8 @@ render_rtf <- function(ard, object, path, theme = list()) {
   arms,
   labels = NULL,
   object = NULL,
-  theme = list()
+  theme = list(),
+  by_cols = NULL
 ) {
   arm_specs <- stats::setNames(
     lapply(arms, function(a) {
@@ -1462,36 +1800,46 @@ render_rtf <- function(ard, object, path, theme = list()) {
   } else {
     as.character(object@options$stub_label %||% "")[[1L]]
   }
-  # Two stub shapes:
-  #   * SUMMARY path -- (`group`, `stat_label`). Configure `group` as a
-  #     tabular group column so backends emit the header row + indent +
-  #     between-block blank via group_display / group_skip -- no synthetic
-  #     header rows or spacer rows in the frame.
-  #   * OCCURRENCE path -- (`label`) only. The SOC header row already
-  #     carries its own n(pct) cells, which tabular's synthesised group
-  #     header cannot; keep the legacy single-column stub for that path.
+  # `col_spec(group_skip)` defaults to NA, which tabular resolves to TRUE
+  # under group_display = "header_row" -- so we only pass it explicitly when
+  # the user turned it OFF via options$group_skip = FALSE.
+  skip_off <- !is.null(object) && !.group_skip_opt(object, theme)
+  group_col <- function(label) {
+    args <- list(usage = "group", group_display = "header_row", label = label)
+    if (skip_off) {
+      args$group_skip <- FALSE
+    }
+    do.call(tabular::col_spec, args)
+  }
+
+  # Nested `by` (Capability 1): each `.byK` column is a header-row group column
+  # labelled with its by-var label; they come first in cols() order, so
+  # tabular nests them outermost-first (Parameter > Visit > ...).
+  by_specs <- list()
+  for (cn in names(by_cols)) {
+    by_specs[[cn]] <- group_col(as.character(by_cols[[cn]]))
+  }
+
+  # Stub shapes:
+  #   * SUMMARY -- (`group`, `stat_label`): `group` a header-row group column,
+  #     `stat_label` the id leaf. Under an active `by` with >=2 items the
+  #     variable `group` becomes the innermost band below the by columns.
+  #   * BY single-measure -- (`stat_label`) only: the redundant variable
+  #     `group` was dropped (O1); stat_label is the leaf under the by nesting.
+  #   * OCCURRENCE -- (`label`) only. The SOC header row carries its own
+  #     n(pct) cells, so keep the legacy single-column stub.
   frame_cols <- names(spec@data)
   stub_specs <- if ("group" %in% frame_cols) {
-    # `col_spec(group_skip)` defaults to NA, which tabular resolves to TRUE
-    # under group_display = "header_row" -- so we only pass it explicitly
-    # when the user turned it OFF via options$group_skip = FALSE. Tabular's
-    # own default handles the ON case; no need to restate.
-    group_args <- list(
-      usage = "group",
-      group_display = "header_row",
-      label = ""
-    )
-    if (!is.null(object) && !.group_skip_opt(object, theme)) {
-      group_args$group_skip <- FALSE
-    }
     list(
-      group = do.call(tabular::col_spec, group_args),
+      group = group_col(""),
       stat_label = tabular::col_spec(usage = "id", label = stub_lab)
     )
+  } else if ("stat_label" %in% frame_cols) {
+    list(stat_label = tabular::col_spec(usage = "id", label = stub_lab))
   } else {
     list(label = tabular::col_spec(label = stub_lab))
   }
-  do.call(tabular::cols, c(list(spec), stub_specs, arm_specs))
+  do.call(tabular::cols, c(list(spec), by_specs, stub_specs, arm_specs))
 }
 
 # ---- layout options (the .LAYOUT_SCHEMA consumers) --------------------------
@@ -2004,7 +2352,12 @@ render_rtf <- function(ard, object, path, theme = list()) {
     "arm.show_header_n",
     NULL
   )
-  tpl <- if (isFALSE(show_n) || !is.null(.page_by_opt(object))) {
+  # Nested `by` has the SAME pooled-N hazard as page_by: cards computes N per
+  # (arm x by-cell), never an arm marginal, so any header (N=x) would be the
+  # MAX across by-cells (misleading). The per-cell N lives in the body `n`
+  # row instead (matching tabular's canonical "Values over Time" layout).
+  by_active <- length(.by_items(object)) > 0L
+  tpl <- if (isFALSE(show_n) || !is.null(.page_by_opt(object)) || by_active) {
     NULL
   } else {
     fmt <- .chr1_opt(object, "header_n", theme, "arm.header_n_format")

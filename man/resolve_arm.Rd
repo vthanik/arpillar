@@ -9,7 +9,8 @@ resolve_arm(
   catalog = NULL,
   role = c("analysis", "pop"),
   theme = list(),
-  pop_dataset = NULL
+  pop_dataset = NULL,
+  mode = NULL
 )
 }
 \arguments{
@@ -31,6 +32,12 @@ the ALREADY-resolved dataset (after the orphan fallback) so the pop-arm
 structure probe matches the frame the denominator actually pulls from --
 otherwise an orphan set id probes a different (unregistered) name and the
 two diverge. NULL falls back to the analysis-set lookup.}
+
+\item{mode}{\emph{Pre-resolved estimand.} \verb{<character(1)> | NULL: default NULL}.
+One of \code{"actual"} / \code{"planned"}. When supplied it wins over
+\code{options$arm_mode}, so a caller that resolved the estimand from a
+population \code{basis} (see \code{.estimand_mode()}) can drive the rule table
+directly. NULL keeps the legacy \code{options$arm_mode \%||\% "planned"} read.}
 }
 \value{
 \emph{\verb{<character(1)>} or NULL.} The resolved arm column; NULL when no
