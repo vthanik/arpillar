@@ -168,7 +168,17 @@
   ),
   occurrence = list(
     .OPT("population", "Population dataset", "text", NULL),
-    .OPT("hier_sort", "Sort order", "choice", "freq", c("freq", "alpha"))
+    .OPT("hier_sort", "Sort order", "choice", "freq", c("freq", "alpha")),
+    # The "Subjects with any adverse event" overall row (distinct subjects with
+    # >=1 event per arm), ON by default -- a standard AE-table row. The wording
+    # varies by sponsor, so the label is editable.
+    .OPT("overall_row", "Any-event row", "flag", TRUE),
+    .OPT(
+      "overall_label",
+      "Any-event label",
+      "text",
+      "Subjects with any adverse event"
+    )
   )
 )
 

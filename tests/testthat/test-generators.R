@@ -148,7 +148,7 @@ test_that("option_schema still covers exactly the engine-consumed keys", {
   )
   expect_setequal(
     option_schema("occurrence")$key,
-    c("population", "hier_sort")
+    c("population", "hier_sort", "overall_row", "overall_label")
   )
   expect_error(option_schema("waterfall"), class = "arpillar_error_input")
 })

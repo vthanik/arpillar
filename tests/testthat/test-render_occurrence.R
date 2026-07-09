@@ -229,7 +229,13 @@ test_that("build_ard: occurrence supports a 1-level (PT-only) hierarchy", {
   withr::defer(engine_close(con))
 
   d <- as.data.frame(build_ard(con, .occ_object(hierarchy = "AEDECOD")))
-  expect_true(all(d$variable[d$context == "hierarchical"] == "AEDECOD"))
+  # The any-event overall bucket ("..ard_hierarchical_overall..") is also
+  # hierarchical context; AEDECOD is the only hierarchy VARIABLE (no AEBODSYS
+  # in a 1-level table).
+  expect_setequal(
+    unique(d$variable[d$context == "hierarchical"]),
+    c("AEDECOD", "..ard_hierarchical_overall..")
+  )
   nausea_a <- unlist(d$stat[
     d$variable == "AEDECOD" &
       d$variable_level == "Nausea" &
@@ -306,9 +312,56 @@ test_that("render_display: 1-level (PT-only) hierarchy has no SOC header rows", 
   obj <- .occ_object(hierarchy = "AEDECOD")
   disp <- render_display(build_ard(con, obj), obj)
 
-  # Flat: every row is a PT row, all at the same (unindented) depth.
+  # Flat: every row is a PT row, all at the same (unindented) depth. The
+  # overall "any event" row is also unindented, so this still holds.
   expect_true(all(!startsWith(disp$label, "  ")))
-  expect_setequal(disp$label, c("AF", "Nausea", "Vomiting"))
+  expect_setequal(
+    disp$label,
+    c("Subjects with any adverse event", "AF", "Nausea", "Vomiting")
+  )
+})
+
+test_that("occurrence: the any-event overall row is ON by default, population-N based", {
+  dir <- withr::local_tempdir()
+  con <- .occ_catalog(dir)
+  withr::defer(engine_close(con))
+
+  obj <- .occ_object() # SOC>PT, default options -> overall_row ON
+  disp <- render_display(build_ard(con, obj), obj)
+
+  # First row, unindented, default label.
+  expect_equal(disp$label[[1L]], "Subjects with any adverse event")
+  ov <- disp[disp$label == "Subjects with any adverse event", ]
+  # Distinct subjects with >=1 AE over the population N (4 per arm):
+  #   A: {S001,S002} = 2 -> 2 (50.0); B: {S005} = 1 -> 1 (25.0);
+  #   C: {S009,S010} = 2 -> 2 (50.0). NOT an event-row count.
+  expect_equal(ov$A, "2 (50.0)")
+  expect_equal(ov$B, "1 (25.0)")
+  expect_equal(ov$C, "2 (50.0)")
+})
+
+test_that("occurrence: overall_row = FALSE drops the row AND the ARD bucket", {
+  dir <- withr::local_tempdir()
+  con <- .occ_catalog(dir)
+  withr::defer(engine_close(con))
+
+  obj <- .occ_object(options = list(overall_row = FALSE))
+  ard <- build_ard(con, obj)
+  expect_false(
+    "..ard_hierarchical_overall.." %in% as.data.frame(ard)$variable
+  )
+  disp <- render_display(ard, obj)
+  expect_false("Subjects with any adverse event" %in% disp$label)
+})
+
+test_that("occurrence: overall_label rewords the any-event row", {
+  dir <- withr::local_tempdir()
+  con <- .occ_catalog(dir)
+  withr::defer(engine_close(con))
+
+  obj <- .occ_object(options = list(overall_label = "Subjects with any TEAE"))
+  disp <- render_display(build_ard(con, obj), obj)
+  expect_equal(disp$label[[1L]], "Subjects with any TEAE")
 })
 
 # A synthetic fixture where the PT "Pain" is recorded under TWO different

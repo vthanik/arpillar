@@ -128,6 +128,44 @@ test_that("Sex n (%) cells use the POPULATION-N percent base under missingness",
   expect_equal(f_row$A, "1 (25.0)")
 })
 
+test_that("show_missing default is 'never'; 'auto'/'always' opt the Missing row in", {
+  # The fixture has a missing SEX (S03, arm A). The Missing row is the NA bucket
+  # for a categorical variable, surfacing as a `stat_label == missing label` row
+  # under the SEX block. Pin the DEFAULT (never -- no row even though the data
+  # has a missing value) and the two opt-in modes. Arm A base is the population
+  # N 4 (S01,S03,S05,S07); SEX non-missing is M,F,M = 3, so the Missing cell is
+  # 4 - 3 = 1 -> 1/4 = 25.0.
+  dir <- withr::local_tempdir()
+  pq <- .write_adsl(dir)
+  con <- engine_open()
+  withr::defer(engine_close(con))
+  register_dataset(con, "ADSL", pq)
+
+  obj <- .demo_object()
+  ard <- build_ard(con, obj)
+  cat_theme <- function(mode) {
+    list(summaries = list(categorical = list(show_missing = mode)))
+  }
+
+  # Default (empty theme) is "never": no Missing row despite the missing SEX.
+  expect_false("Missing" %in% render_display(ard, obj)$stat_label)
+  # Explicit "never" matches the default.
+  expect_false(
+    "Missing" %in% render_display(ard, obj, cat_theme("never"))$stat_label
+  )
+
+  # "auto" surfaces it because SEX actually has a missing value.
+  disp_auto <- render_display(ard, obj, cat_theme("auto"))
+  miss_auto <- disp_auto[disp_auto$stat_label == "Missing", ]
+  expect_equal(nrow(miss_auto), 1L)
+  expect_equal(miss_auto$A, "1 (25.0)")
+
+  # "always" also shows it (here identical to auto, since SEX has a missing).
+  expect_true(
+    "Missing" %in% render_display(ard, obj, cat_theme("always"))$stat_label
+  )
+})
+
 test_that("summarize ORDER (AGE before SEX) is preserved in the display rows", {
   dir <- withr::local_tempdir()
   pq <- .write_adsl(dir)
@@ -1252,4 +1290,79 @@ test_that("a non-contiguous span is dropped, never an aborted render", {
     arms = c("B", "A", "C")
   )
   expect_identical(sp[[1]]$cols, c("A", "C"))
+})
+
+# ---- issue 2: the Setup arm decode relabels the OUTPUT column headers -------
+# `theme$treatment$arms` (Setup > Treatment value->label) was written but read
+# by nobody on the render path, so decoded labels never reached the columns.
+# `.merge_arm_display` makes it the STUDY DEFAULT; a per-output Roles level
+# display still wins; an empty theme is inert (byte-identical baseline).
+
+test_that(".theme_arm_decode normalizes Setup arms; blank value/label dropped", {
+  theme <- list(
+    treatment = list(
+      arms = list(
+        list(value = "A", label = "Arm Alpha"),
+        list(value = "B", label = "Arm Beta"),
+        list(value = "C", label = ""), # blank label -> no recode
+        list(value = "", label = "x") # blank value -> dropped
+      )
+    )
+  )
+  dec <- arpillar:::.theme_arm_decode(theme)
+  expect_equal(length(dec), 2L)
+  expect_equal(dec[[1]], list(value = "A", display = "Arm Alpha"))
+  # No treatment block at all -> empty (the golden-safe path).
+  expect_equal(arpillar:::.theme_arm_decode(list()), list())
+})
+
+test_that(".merge_arm_display: per-output display wins, study fills, empty inert", {
+  role_meta <- list(
+    list(value = "A", display = "Custom A"), # per-output override
+    list(value = "B", display = NULL) # present, no override
+  )
+  theme <- list(
+    treatment = list(
+      arms = list(
+        list(value = "A", label = "Study A"),
+        list(value = "B", label = "Study B"),
+        list(value = "C", label = "Study C") # study-only value -> appended
+      )
+    )
+  )
+  m <- arpillar:::.merge_arm_display(role_meta, theme)
+  disp <- function(v) arpillar:::.meta_display(m, v)
+  expect_equal(disp("A"), "Custom A") # per-output wins
+  expect_equal(disp("B"), "Study B") # study fills the blank
+  expect_equal(disp("C"), "Study C") # study-only arm added
+  expect_equal(disp("Z"), "Z") # neither -> raw value
+  # Empty theme is inert: role_meta returned verbatim.
+  expect_identical(arpillar:::.merge_arm_display(role_meta, list()), role_meta)
+})
+
+test_that("arm column headers use the Setup arm decode when no per-output override", {
+  dir <- withr::local_tempdir()
+  pq <- .write_adsl(dir)
+  con <- engine_open()
+  withr::defer(engine_close(con))
+  register_dataset(con, "ADSL", pq)
+
+  obj <- .demo_object() # TRT01P, arms A/B, NO per-output level display
+  d <- as.data.frame(build_ard(con, obj))
+
+  # Baseline: empty theme -> NULL labels -> tabular renders the raw arm values.
+  expect_null(arpillar:::.header_n_labels(d, obj, c("A", "B"), list()))
+
+  # With the Setup arm decode, the columns relabel to the study labels.
+  theme <- list(
+    treatment = list(
+      arms = list(
+        list(value = "A", label = "Active"),
+        list(value = "B", label = "Placebo")
+      )
+    )
+  )
+  labs <- arpillar:::.header_n_labels(d, obj, c("A", "B"), theme)
+  expect_equal(labs[["A"]], "Active")
+  expect_equal(labs[["B"]], "Placebo")
 })

@@ -244,7 +244,8 @@ build_ard <- function(con, object, theme = list()) {
     pop_data[[pop_arm]] <- NULL
   }
 
-  ard <- .ard_occurrence(data, hier_vars, arm, pop_data, id)
+  over <- .occ_overall_opt(object)
+  ard <- .ard_occurrence(data, hier_vars, arm, pop_data, id, over)
   if (isTRUE(object@options$total)) {
     # Pooled Total arm: both the event frame and the subject-level
     # denominator collapse to the "Total" literal (see build_ard()).
@@ -252,7 +253,7 @@ build_ard <- function(con, object, theme = list()) {
     pop_data[[arm]] <- "Total"
     ard <- cards::bind_ard(
       ard,
-      .ard_occurrence(data, hier_vars, arm, pop_data, id),
+      .ard_occurrence(data, hier_vars, arm, pop_data, id, over),
       .quiet = TRUE
     )
   }
@@ -341,13 +342,17 @@ build_ard <- function(con, object, theme = list()) {
 #' `pop_data` (a SEPARATE, subject-level frame) supplies the arm N denominator
 #' -- see `.build_ard_occurrence()` for why it cannot be `data` itself.
 #' @noRd
-.ard_occurrence <- function(data, hier_vars, arm, pop_data, id) {
+.ard_occurrence <- function(data, hier_vars, arm, pop_data, id, over = FALSE) {
   cards::ard_stack_hierarchical(
     data,
     variables = cards::all_of(hier_vars),
     by = cards::all_of(arm),
     denominator = pop_data,
-    id = cards::all_of(id)
+    id = cards::all_of(id),
+    # `over_variables` adds the "..ard_hierarchical_overall.." bucket: distinct
+    # subjects with >=1 event per arm (the "any adverse event" row). It does NOT
+    # touch the SOC/PT rows -- they stay byte-identical when `over = FALSE`.
+    over_variables = over
   )
 }
 

@@ -292,8 +292,11 @@ render_display <- function(ard, object, theme = list()) {
 #' `header_stat` ("n" non-missing / "total_n" incl. missing / "none"),
 #' `level_format` ("n" / "pct" / "n_pct"), `show_missing` ("auto" -- a Missing
 #' row only when a variable has missing / "always" / "never"), and
-#' `missing_label`. Engine defaults reproduce the historic block: no header
-#' row, "n (%)" levels, a Missing row only when present.
+#' `missing_label`. Engine defaults: no header row, "n (%)" levels, and
+#' `show_missing = "never"` -- the Missing row is opt-in (Setup > Summaries,
+#' or per output), NOT shown by default even when a variable has missing
+#' values. `header_stat = "none"` and `level_format = "n_pct"` complete the
+#' baseline block.
 #' @noRd
 .cat_rules_opt <- function(theme = list()) {
   cr <- .theme_at(theme, "summaries.categorical")
@@ -303,7 +306,7 @@ render_display <- function(ard, object, theme = list()) {
   list(
     header_stat = .chr_or(cr$header_stat, "none"),
     level_format = .chr_or(cr$level_format, "n_pct"),
-    show_missing = .chr_or(cr$show_missing, "auto"),
+    show_missing = .chr_or(cr$show_missing, "never"),
     missing_label = .chr_or(cr$missing_label, "Missing")
   )
 }
@@ -435,7 +438,7 @@ render_display <- function(ard, object, theme = list()) {
     group_lab,
     pct_dp,
     fmt,
-    .chr_or(cat_rules$show_missing, "auto"),
+    .chr_or(cat_rules$show_missing, "never"),
     .chr_or(cat_rules$missing_label, "Missing")
   )
   blocks <- Filter(Negate(is.null), c(list(head_row), rows, list(miss_row)))
@@ -488,7 +491,31 @@ render_display <- function(ard, object, theme = list()) {
 # v1 supports 1 level (PT only, flat) or 2 levels (SOC>PT); N-level nesting is
 # rejected upstream by `.hierarchy_items()`.
 
-#' The occurrence display: a SOC header row + indented PT rows per arm.
+# The cards `over_variables` bucket in an occurrence ARD: one row per arm
+# holding distinct subjects with >=1 event (the "any adverse event" count).
+.OCC_OVERALL_VAR <- "..ard_hierarchical_overall.."
+
+#' The `overall_row` option: show the "any adverse event" overall row. ON by
+#' default (a standard AE-table row); any non-FALSE value is on. Read at BOTH
+#' the ARD stage (gates the `over_variables` bucket) and the display stage.
+#' @noRd
+.occ_overall_opt <- function(object) {
+  !identical(object@options$overall_row, FALSE)
+}
+
+#' The `overall_label` option: the overall row's stub text. Defaults to the
+#' standard "Subjects with any adverse event"; a sponsor may reword it.
+#' @noRd
+.occ_overall_label_opt <- function(object) {
+  v <- object@options$overall_label
+  if (is.null(v) || length(v) != 1L || is.na(v) || !nzchar(v)) {
+    return("Subjects with any adverse event")
+  }
+  as.character(v)[[1L]]
+}
+
+#' The occurrence display: an optional "any adverse event" overall row, then a
+#' SOC header row + indented PT rows per arm.
 #' @noRd
 .occurrence_display <- function(d, object, theme = list()) {
   arm_var <- attr(d, "arm_var") %||% .arm_var(object)
@@ -500,17 +527,38 @@ render_display <- function(ard, object, theme = list()) {
   hier_vars <- vapply(hier_items, function(it) it@name, character(1))
   sort_mode <- .hier_sort_opt(object)
 
-  if (length(hier_vars) == 1L) {
-    return(.occ_flat_block(d, hier_vars[[1L]], arms, sort_mode))
+  body <- if (length(hier_vars) == 1L) {
+    .occ_flat_block(d, hier_vars[[1L]], arms, sort_mode)
+  } else {
+    .occ_nested_block(
+      d,
+      hier_vars[[1L]],
+      hier_vars[[2L]],
+      arms,
+      sort_mode,
+      skip = .group_skip_opt(object, theme)
+    )
   }
-  .occ_nested_block(
-    d,
-    hier_vars[[1L]],
-    hier_vars[[2L]],
-    arms,
-    sort_mode,
-    skip = .group_skip_opt(object, theme)
-  )
+  .occ_prepend_overall(d, object, arms, body)
+}
+
+#' Prepend the "Subjects with any adverse event" overall row (distinct subjects
+#' with >=1 event per arm) above the SOC/PT body. A no-op when `overall_row` is
+#' off, or when the ARD carries no `over_variables` bucket (e.g. an occurrence
+#' ARD built before this option, or empty event data) -- so the body is never
+#' lost. The row is a top-level (unindented) stub, formatted like a SOC row.
+#' @noRd
+.occ_prepend_overall <- function(d, object, arms, body) {
+  if (!.occ_overall_opt(object)) {
+    return(body)
+  }
+  ov <- d[d$variable == .OCC_OVERALL_VAR, ]
+  if (nrow(ov) == 0L) {
+    return(body)
+  }
+  cells <- vapply(arms, function(a) .fmt_count_cell(ov, a, NULL), character(1))
+  row <- .row_flat(.occ_overall_label_opt(object), cells, arms)
+  rbind(row, body, stringsAsFactors = FALSE)
 }
 
 #' A 1-level (PT-only) occurrence block: every row at the same depth,
@@ -721,8 +769,18 @@ render_display <- function(ard, object, theme = list()) {
 #' A level absent from an arm (never observed there) counts as zero: "0 (0.0)".
 #' @noRd
 .fmt_count_cell <- function(vd, arm, level, pct_dp = 1L, fmt = "n_pct") {
-  n <- .stat_value_level(vd, arm, level, "n")
-  p <- .stat_value_level(vd, arm, level, "p")
+  # `level = NULL` -> the single arm-keyed count (the overall "any event" row
+  # carries no variable_level); otherwise the per-level count.
+  n <- if (is.null(level)) {
+    .stat_value(vd, arm, "n")
+  } else {
+    .stat_value_level(vd, arm, level, "n")
+  }
+  p <- if (is.null(level)) {
+    .stat_value(vd, arm, "p")
+  } else {
+    .stat_value_level(vd, arm, level, "p")
+  }
   n_txt <- if (is.na(n)) "0" else .num_precision(n, 0L)
   p_txt <- if (is.na(p)) {
     .num_precision(0, pct_dp)
@@ -1854,6 +1912,64 @@ render_rtf <- function(ard, object, path, theme = list()) {
   vals
 }
 
+#' The STUDY-level arm decode from `theme$treatment$arms` (Setup > Treatment),
+#' normalized to the `.arm_item_levels()` shape -- a list of
+#' `list(value = <chr>, display = <label>)`. Only entries with BOTH a non-empty
+#' value and a non-empty label survive (a blank is no recode). An empty theme
+#' (or no decode) returns `list()`, so the arm-label leg stays byte-identical
+#' when Setup carries no decode -- the golden-gate invariant.
+#' @noRd
+.theme_arm_decode <- function(theme = list()) {
+  arms <- .theme_at(theme, "treatment.arms")
+  if (!is.list(arms) || length(arms) == 0L) {
+    return(list())
+  }
+  out <- lapply(arms, function(a) {
+    val <- a$value %||% a$label
+    lbl <- a$label
+    if (!.usable(val) || !.usable(lbl)) {
+      return(NULL)
+    }
+    list(value = as.character(val)[[1L]], display = as.character(lbl)[[1L]])
+  })
+  Filter(Negate(is.null), out)
+}
+
+#' Merge the PER-OUTPUT arm role levels (which WIN) over the study-level arm
+#' decode (`theme$treatment$arms`). Each per-output entry keeps its own
+#' `display`; a study entry supplies a `display` only for an arm value the
+#' per-output meta does not already carry with a non-empty display, and a
+#' study-only value is appended. The result feeds `.meta_display()`, so a
+#' per-output blank display falls back to the study label, and neither present
+#' leaves the raw arm value. An empty theme decode returns `role_meta`
+#' verbatim -- the baseline is untouched.
+#' @noRd
+.merge_arm_display <- function(role_meta, theme) {
+  decode <- .theme_arm_decode(theme)
+  if (length(decode) == 0L) {
+    return(role_meta)
+  }
+  has_display <- function(m) {
+    d <- m$display
+    !is.null(d) && length(d) == 1L && !is.na(d) && nzchar(d)
+  }
+  role_vals <- vapply(
+    role_meta,
+    function(m) as.character(m$value %||% "")[[1L]],
+    ""
+  )
+  merged <- role_meta
+  for (dm in decode) {
+    i <- match(dm$value, role_vals)
+    if (is.na(i)) {
+      merged <- c(merged, list(dm))
+    } else if (!has_display(role_meta[[i]])) {
+      merged[[i]]$display <- dm$display
+    }
+  }
+  merged
+}
+
 #' Arm header labels: the arm's display recode (treatment `@levels`
 #' metadata) plus, under the `header_n` template ("(N={n})"), a second
 #' label line with `{n}` substituted by the arm's population N. NULL when
@@ -1861,7 +1977,10 @@ render_rtf <- function(ard, object, path, theme = list()) {
 #' label (forgiving).
 #' @noRd
 .header_n_labels <- function(d, object, arms, theme = list()) {
-  meta <- .arm_item_levels(object)
+  # Per-output Roles levels WIN; the study-level Setup arm decode
+  # (theme$treatment$arms) fills any arm the output does not relabel. Empty
+  # theme -> role levels verbatim -> byte-identical baseline.
+  meta <- .merge_arm_display(.arm_item_levels(object), theme)
   # `header_n` is the pooled second-line Big N in the column header, the
   # `(N={n})` template. Study-level (Setup > Summaries): `arm.header_n_format`
   # supplies the template and `arm.show_header_n` gates it, each overridable
