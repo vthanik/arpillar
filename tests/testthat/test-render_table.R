@@ -81,6 +81,29 @@ test_that("the Age Mean (SD) cell is correctly formatted per arm", {
   expect_equal(n_row$A, "3")
 })
 
+test_that("continuous stats render at the variable's observed precision (T-103)", {
+  # AGE is whole-valued (stored DOUBLE) -> observed precision 0. Per T-103:
+  # Min/Max at d=0, Mean/Median at d+1=1, SD at d+2=2. Arm A ages 30,55,44.
+  dir <- withr::local_tempdir()
+  pq <- .write_adsl(dir)
+  con <- engine_open()
+  withr::defer(engine_close(con))
+  register_dataset(con, "ADSL", pq)
+
+  obj <- .demo_object()
+  disp <- render_display(build_ard(con, obj), obj)
+
+  # Min, Max at observed precision 0 -- NOT "30.0, 55.0".
+  mm <- disp[disp$stat_label == "Min, Max", ]
+  expect_equal(mm$A, "30, 55")
+  # Median at d+1 = 1 dp.
+  med <- disp[disp$stat_label == "Median", ]
+  expect_equal(med$A, "44.0")
+  # Mean (SD): mean at d+1 = 1, sd at d+2 = 2.
+  mean_row <- disp[disp$stat_label == "Mean (SD)", ]
+  expect_equal(mean_row$A, "43.0 (12.53)")
+})
+
 test_that("Sex n (%) cells use the POPULATION-N percent base under missingness", {
   # Arm A subjects: S01(M), S03(NA), S05(F), S07(M) -> population N 4. M appears
   # twice -> 2/4 = 50.0 (NOT 2/3 = 66.7 -- the non-missing base would be wrong).
@@ -128,8 +151,8 @@ test_that("summarize ORDER (AGE before SEX) is preserved in the display rows", {
   expect_lt(f_row, m_row)
 })
 
-test_that("options$decimals raises the base precision d", {
-  # d = 2 -> mean at 2 dp, sd at 3 dp: "43.00 (12.530)".
+test_that("options$decimals sets the observed base d (T-103 offsets on top)", {
+  # d = 2 (observed precision) -> mean at d+1 = 3 dp, sd at d+2 = 4 dp.
   dir <- withr::local_tempdir()
   pq <- .write_adsl(dir)
   con <- engine_open()
@@ -141,7 +164,7 @@ test_that("options$decimals raises the base precision d", {
   disp <- render_display(build_ard(con, obj), obj)
 
   mean_row <- disp[disp$stat_label == "Mean (SD)", ]
-  expect_equal(mean_row$A, "43.00 (12.530)")
+  expect_equal(mean_row$A, "43.000 (12.5300)")
 })
 
 test_that("render_display is a pure function of (ard, object)", {

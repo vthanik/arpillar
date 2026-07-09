@@ -17,8 +17,9 @@ column_precision(con, name, column, library = "WORK")
 \item{library}{\emph{Library node.} \verb{<character(1)>: default "WORK"}.}
 }
 \value{
-\emph{\verb{<integer(1)>}.} Max decimal places observed; \code{0L} when the column is
-absent, non-numeric, or all-integer.
+\emph{\verb{<integer(1)>}.} Max SIGNIFICANT decimal places observed (trailing
+zeros ignored, so a whole-valued \code{DOUBLE} column rendering \code{"51.0"} returns
+\code{0L}); \code{0L} also when the column is absent or non-numeric.
 }
 \description{
 The maximum number of decimal places the values of \code{column} actually use,

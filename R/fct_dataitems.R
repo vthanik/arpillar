@@ -330,8 +330,9 @@ filter_count <- function(con, name, filters = list(), library = "WORK") {
 #' @param column *Column to inspect.* `<character(1)>: required`.
 #' @param library *Library node.* `<character(1)>: default "WORK"`.
 #'
-#' @return *`<integer(1)>`.* Max decimal places observed; `0L` when the column is
-#'   absent, non-numeric, or all-integer.
+#' @return *`<integer(1)>`.* Max SIGNIFICANT decimal places observed (trailing
+#'   zeros ignored, so a whole-valued `DOUBLE` column rendering `"51.0"` returns
+#'   `0L`); `0L` also when the column is absent or non-numeric.
 #'
 #' @examples
 #' # ---- Example 1: precision of integer vs floating columns ----
@@ -365,12 +366,14 @@ column_precision <- function(con, name, column, library = "WORK") {
     return(0L)
   }
   qcol <- DBI::dbQuoteIdentifier(con@con, column)
-  # Pushed-down decimal-place probe: cast to text, take the fractional part
-  # after the '.', measure its length, keep the max. Only the scalar returns.
+  # Pushed-down significant-decimal probe: cast to text, take the fractional
+  # part after the '.', strip trailing zeros (a whole-valued DOUBLE renders
+  # "51.0" -- the ".0" is a storage artifact, not collected precision), measure
+  # the remainder, keep the max. Only the scalar returns.
   sql <- paste0(
-    "SELECT COALESCE(MAX(length(split_part(CAST(",
+    "SELECT COALESCE(MAX(length(rtrim(split_part(CAST(",
     qcol,
-    " AS VARCHAR), '.', 2))), 0) AS p FROM ",
+    " AS VARCHAR), '.', 2), '0'))), 0) AS p FROM ",
     qview
   )
   as.integer(DBI::dbGetQuery(con@con, sql)$p)

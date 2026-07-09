@@ -163,6 +163,26 @@ test_that("column_precision returns true max decimals, pushed down", {
   expect_equal(column_precision(con, "ADVS", "NOPE"), 0L)
 })
 
+test_that("column_precision reports SIGNIFICANT decimals (trailing zeros ignored)", {
+  # A whole-valued column stored as DOUBLE renders "51.0" etc. -- the ".0" is a
+  # storage artifact, not collected precision. Significant precision is 0, so a
+  # T-103 summary of e.g. integer AGE shows Min/Max as "52", Mean as "75.2".
+  dir <- withr::local_tempdir()
+  df <- data.frame(
+    AGE = c(51, 52, 54, 89), # whole numbers, DOUBLE-typed -> "51.0"
+    AVAL = c(1.5, 2.20, 3.0, 4.125), # significant max 3 (from 4.125)
+    stringsAsFactors = FALSE
+  )
+  pq <- file.path(dir, "d.parquet")
+  nanoparquet::write_parquet(df, pq)
+  con <- engine_open()
+  withr::defer(engine_close(con))
+  register_dataset(con, "D", pq)
+
+  expect_equal(column_precision(con, "D", "AGE"), 0L)
+  expect_equal(column_precision(con, "D", "AVAL"), 3L)
+})
+
 test_that("column_precision never materializes the column (query-count proof)", {
   # Prove pushdown by asserting the executed SQL is a single-row aggregate, not
   # a whole-column SELECT. We intercept the query text the helper runs.

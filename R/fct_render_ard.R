@@ -172,6 +172,17 @@ build_ard <- function(con, object, theme = list()) {
   # Stamp the resolved arm-column name so render_display sees the same
   # value without needing catalog access.
   attr(ard, "arm_var") <- arm
+  # Stamp each summarized variable's observed (significant) decimal precision so
+  # render_display can round each stat per T-103 (base + per-stat offset)
+  # without catalog access. A non-numeric column returns 0L (harmless).
+  attr(ard, "obs_precision") <- stats::setNames(
+    as.list(vapply(
+      vars,
+      function(v) column_precision(con, object@dataset, v),
+      integer(1)
+    )),
+    vars
+  )
   ard
 }
 

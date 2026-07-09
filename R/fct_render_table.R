@@ -164,7 +164,11 @@ render_display <- function(ard, object, theme = list()) {
   # Mirror build_ard(): the page-by variable has no row block of its own.
   items <- .drop_page_by_item(.summarize_items(object), pb)
   decimals <- .decimals_opt(object, theme)
+  # The per-variable observed precision (build_ard's stamp) is the T-103 base
+  # when no explicit study/output/variable dp override is set.
+  decimals$observed <- attr(ard, "obs_precision") %||% list()
   stats <- .stats_opt(object, theme)
+  cat_rules <- .cat_rules_opt(theme)
 
   # Build the row blocks in summarize order, then rbind into one frame.
   # Each block emits (group, stat_label, <arm cells>) rows; tabular's
@@ -174,7 +178,7 @@ render_display <- function(ard, object, theme = list()) {
   # emit a synthetic header row nor interleave blanks here.
   build_wide <- function(dd) {
     blocks <- lapply(items, function(it) {
-      .display_block(dd, it, arms, decimals, stats)
+      .display_block(dd, it, arms, decimals, stats, cat_rules)
     })
     out <- do.call(rbind, c(blocks, list(stringsAsFactors = FALSE)))
     rownames(out) <- NULL
@@ -238,11 +242,18 @@ render_display <- function(ard, object, theme = list()) {
 
 #' One item's rows: a header row plus its statistic / level rows.
 #' @noRd
-.display_block <- function(d, it, arms, decimals, stats = .MEASURE_ROWS) {
+.display_block <- function(
+  d,
+  it,
+  arms,
+  decimals,
+  stats = .MEASURE_ROWS,
+  cat_rules = NULL
+) {
   if (it@role_type == "measure") {
     return(.measure_block(d, it, arms, decimals, stats))
   }
-  .category_block(d, it, arms, decimals)
+  .category_block(d, it, arms, decimals, cat_rules)
 }
 
 #' A measure block: `options$stats`-selected statistic rows (default
@@ -266,32 +277,169 @@ render_display <- function(ard, object, theme = list()) {
   do.call(rbind, c(rows, list(stringsAsFactors = FALSE)))
 }
 
-#' A category block: one "n (pct)" row per level, tagged with
-#' "<item label>, n (%)" as `group` so tabular emits that as the group
-#' header and indents the level leaves. Shaped by the item's `@levels`
-#' metadata (order / include / display-as / expected zero rows); with no
-#' metadata this is the historic ARD appearance order.
+#' A length-1 non-empty character `x`, else `default`. Guards a theme-carried
+#' enum from NULL / NA / "" before it reaches a `switch()`.
 #' @noRd
-.category_block <- function(d, it, arms, decimals = NULL) {
+.chr_or <- function(x, default) {
+  if (is.null(x) || length(x) != 1L || is.na(x) || !nzchar(x)) {
+    default
+  } else {
+    as.character(x)
+  }
+}
+
+#' The resolved categorical display rules (Setup > Summaries > Categorical):
+#' `header_stat` ("n" non-missing / "total_n" incl. missing / "none"),
+#' `level_format` ("n" / "pct" / "n_pct"), `show_missing` ("auto" -- a Missing
+#' row only when a variable has missing / "always" / "never"), and
+#' `missing_label`. Engine defaults reproduce the historic block: no header
+#' row, "n (%)" levels, a Missing row only when present.
+#' @noRd
+.cat_rules_opt <- function(theme = list()) {
+  cr <- .theme_at(theme, "summaries.categorical")
+  if (!is.list(cr)) {
+    cr <- list()
+  }
+  list(
+    header_stat = .chr_or(cr$header_stat, "none"),
+    level_format = .chr_or(cr$level_format, "n_pct"),
+    show_missing = .chr_or(cr$show_missing, "auto"),
+    missing_label = .chr_or(cr$missing_label, "Missing")
+  )
+}
+
+#' Per-arm non-missing count (sum of level `n`) and denominator `N` (the
+#' population base, constant across levels) for one categorical variable.
+#' @noRd
+.cat_arm_counts <- function(vd, arm, levels) {
+  ns <- vapply(
+    levels,
+    function(l) {
+      v <- .stat_value_level(vd, arm, l, "n")
+      if (is.na(v)) 0 else v
+    },
+    numeric(1)
+  )
+  total <- NA_real_
+  for (l in levels) {
+    v <- .stat_value_level(vd, arm, l, "N")
+    if (!is.na(v)) {
+      total <- v
+      break
+    }
+  }
+  list(nonmiss = sum(ns), total = total)
+}
+
+#' The optional header count row: non-missing `n` (`header_stat = "n"`) or the
+#' denominator `N` (`"total_n"`) per arm. NULL for `"none"`.
+#' @noRd
+.cat_header_row <- function(vd, arms, levels, group_lab, header_stat) {
+  if (!header_stat %in% c("n", "total_n")) {
+    return(NULL)
+  }
+  cells <- vapply(
+    arms,
+    function(a) {
+      cc <- .cat_arm_counts(vd, a, levels)
+      val <- if (identical(header_stat, "total_n")) cc$total else cc$nonmiss
+      if (is.na(val)) "0" else .num_precision(val, 0L)
+    },
+    character(1)
+  )
+  .row(group_lab, "n", cells, arms)
+}
+
+#' The optional Missing row: `N - sum(level n)` per arm, formatted per
+#' `level_format`. NULL for `"never"`, or for `"auto"` when no arm has missing.
+#' @noRd
+.cat_missing_row <- function(
+  vd,
+  arms,
+  levels,
+  group_lab,
+  pct_dp,
+  fmt,
+  show_missing,
+  missing_label
+) {
+  if (identical(show_missing, "never")) {
+    return(NULL)
+  }
+  counts <- lapply(arms, function(a) .cat_arm_counts(vd, a, levels))
+  miss <- vapply(
+    counts,
+    function(cc) {
+      if (is.na(cc$total)) NA_real_ else cc$total - cc$nonmiss
+    },
+    numeric(1)
+  )
+  if (identical(show_missing, "auto") && !any(!is.na(miss) & miss > 0)) {
+    return(NULL)
+  }
+  cells <- vapply(
+    seq_along(arms),
+    function(i) {
+      cc <- counts[[i]]
+      m <- if (is.na(cc$total)) 0 else cc$total - cc$nonmiss
+      p <- if (is.na(cc$total) || cc$total == 0) 0 else m / cc$total * 100
+      n_txt <- .num_precision(m, 0L)
+      p_txt <- .num_precision(p, pct_dp)
+      switch(fmt, n = n_txt, pct = p_txt, paste0(n_txt, " (", p_txt, ")"))
+    },
+    character(1)
+  )
+  .row(group_lab, missing_label, cells, arms)
+}
+
+#' A category block: an optional header count row, one row per level formatted
+#' per `level_format`, and an optional Missing row -- all tagged with
+#' "<item label><suffix>" as `group` so tabular emits that as the group header
+#' and indents the leaves. Shaped by the item's `@levels` metadata (order /
+#' include / display-as / expected zero rows); with no metadata this is the
+#' historic ARD appearance order. `cat_rules` (Setup > Summaries > Categorical)
+#' drives the header row, level format, and Missing row; an absent rule set
+#' reproduces the historic "n (%)" block.
+#' @noRd
+.category_block <- function(d, it, arms, decimals = NULL, cat_rules = NULL) {
   vd <- d[d$variable == it@name, ]
-  lv <- .resolve_levels(.level_order(vd), it@levels)
-  group_lab <- paste0(.item_label(it), ", n (%)")
+  levels <- .level_order(vd)
+  lv <- .resolve_levels(levels, it@levels)
+  fmt <- .chr_or(cat_rules$level_format, "n_pct")
+  suffix <- switch(fmt, n = ", n", pct = ", %", ", n (%)")
+  group_lab <- paste0(.item_label(it), suffix)
   # Percentage dp: theme$decimals$pct (Setup > Decimals), else 1 dp.
   pct_dp <- suppressWarnings(as.integer(decimals$per$pct))
   if (length(pct_dp) != 1L || is.na(pct_dp)) {
     pct_dp <- 1L
   }
+  head_row <- .cat_header_row(
+    vd,
+    arms,
+    levels,
+    group_lab,
+    .chr_or(cat_rules$header_stat, "none")
+  )
   rows <- lapply(seq_along(lv$values), function(j) {
     cells <- vapply(
       arms,
-      function(a) {
-        .fmt_count_cell(vd, a, lv$values[[j]], pct_dp)
-      },
+      function(a) .fmt_count_cell(vd, a, lv$values[[j]], pct_dp, fmt),
       character(1)
     )
     .row(group_lab, lv$display[[j]], cells, arms)
   })
-  do.call(rbind, c(rows, list(stringsAsFactors = FALSE)))
+  miss_row <- .cat_missing_row(
+    vd,
+    arms,
+    levels,
+    group_lab,
+    pct_dp,
+    fmt,
+    .chr_or(cat_rules$show_missing, "auto"),
+    .chr_or(cat_rules$missing_label, "Missing")
+  )
+  blocks <- Filter(Negate(is.null), c(list(head_row), rows, list(miss_row)))
+  do.call(rbind, c(blocks, list(stringsAsFactors = FALSE)))
 }
 
 #' Apply `data_item@levels` metadata to the observed level set: the
@@ -572,7 +720,7 @@ render_display <- function(ard, object, theme = list()) {
 #'
 #' A level absent from an arm (never observed there) counts as zero: "0 (0.0)".
 #' @noRd
-.fmt_count_cell <- function(vd, arm, level, pct_dp = 1L) {
+.fmt_count_cell <- function(vd, arm, level, pct_dp = 1L, fmt = "n_pct") {
   n <- .stat_value_level(vd, arm, level, "n")
   p <- .stat_value_level(vd, arm, level, "p")
   n_txt <- if (is.na(n)) "0" else .num_precision(n, 0L)
@@ -581,7 +729,7 @@ render_display <- function(ard, object, theme = list()) {
   } else {
     .num_precision(p * 100, pct_dp)
   }
-  paste0(n_txt, " (", p_txt, ")")
+  switch(fmt, n = n_txt, pct = p_txt, paste0(n_txt, " (", p_txt, ")"))
 }
 
 #' Format a numeric to a fixed number of decimals, ASCII, no thousands sep.
@@ -762,18 +910,27 @@ render_display <- function(ard, object, theme = list()) {
   max = "max"
 )
 
-#' The engine base derivation for one stat off a base precision `d`:
-#' `N` -> 0, `sd` -> `d + 1`, everything else -> `d`. This is the pre-granular
-#' rule; keeping it verbatim is what preserves the byte-golden.
+#' The T-103 precision derivation for one stat off a base precision `d` (the
+#' variable's observed / collected decimal precision). Per the Global TLG
+#' requirement T-103: `N` -> 0; extremes (`min`/`max`/`sum`) -> `d`; spread
+#' (`sd`/`se`/`var`/`geosd`/`geose`) -> `d + 2`; everything else (mean, median,
+#' quantiles, IQR, geometric mean, CI bounds, CV) -> `d + 1`.
 #' @noRd
 .derive_dp <- function(stat_name, d) {
-  if (identical(stat_name, "N")) {
-    return(0L)
-  }
-  if (identical(stat_name, "sd")) {
-    return(d + 1L)
-  }
-  d
+  d <- as.integer(d)
+  switch(
+    stat_name,
+    N = 0L,
+    min = ,
+    max = ,
+    sum = d,
+    sd = ,
+    se = ,
+    var = ,
+    geosd = ,
+    geose = d + 2L,
+    d + 1L
+  )
 }
 
 #' The decimal count for one measure statistic of one variable.
@@ -784,8 +941,9 @@ render_display <- function(ard, object, theme = list()) {
 #'      derivation (`.derive_dp`), so it wins over a study-wide per-stat rule.
 #'   2. Per-STAT absolute `theme$decimals$<field>` (n/mean/sd/median/min/max):
 #'      a study-wide fixed dp for that statistic.
-#'   3. The study/output base `dec$base` through `.derive_dp`.
-#' Empty granular map -> step 3 alone, byte-identical to the pre-granular leg.
+#'   3. The base precision `d` through `.derive_dp` (T-103 offsets): an explicit
+#'      study/output base `dec$base` wins; else the variable's OBSERVED precision
+#'      (`dec$observed[[variable]]`, stamped by `build_ard`); else the fallback.
 #' A percentage's dp is handled in `.fmt_count_cell` (theme$decimals$pct).
 #' @noRd
 .stat_dp <- function(stat_name, variable, dec) {
@@ -804,7 +962,17 @@ render_display <- function(ard, object, theme = list()) {
       return(a)
     }
   }
-  .derive_dp(stat_name, dec$base)
+  d <- dec$base
+  if (is.null(d) && !is.null(variable)) {
+    ov <- suppressWarnings(as.integer(dec$observed[[variable]]))
+    if (length(ov) == 1L && !is.na(ov)) {
+      d <- ov
+    }
+  }
+  if (is.null(d)) {
+    d <- .DECIMALS_DEFAULT
+  }
+  .derive_dp(stat_name, d)
 }
 
 #' Flatten arframe's "decimals by variable" register (`theme$decimals_by`, the
@@ -858,8 +1026,10 @@ render_display <- function(ard, object, theme = list()) {
 #' @noRd
 .decimals_opt <- function(object, theme = list()) {
   d <- resolve_option(object, theme, "decimals", "decimals.d", NULL)
+  # NULL (not the fallback) when unset, so `.stat_dp()` can fall through to the
+  # variable's observed precision before the hardcoded default.
   base <- if (is.null(d) || length(d) != 1L || is.na(d)) {
-    .DECIMALS_DEFAULT
+    NULL
   } else {
     as.integer(d)
   }
@@ -1702,17 +1872,24 @@ render_rtf <- function(ard, object, path, theme = list()) {
   # N is the MAX across subgroup levels, not either subgroup's own N). Skip
   # the template read in that case -- the arm-recode labels still resolve
   # from `meta`.
+  # Show the pooled (N=x) second line when the study asks for it: an explicit
+  # `show_header_n = FALSE` suppresses it; an explicit `show_header_n = TRUE` OR
+  # an explicit `header_n_format` enables it; page_by skips it. The template
+  # defaults to "(N={n})" so `show_header_n = yes` alone (no format committed)
+  # still renders the N line. Empty theme -> no line, byte-identical to the
+  # pre-theme leg.
   show_n <- resolve_option(
     object,
     theme,
     "show_header_n",
     "arm.show_header_n",
-    TRUE
-  )
-  tpl <- if (!isFALSE(show_n) && is.null(.page_by_opt(object))) {
-    .chr1_opt(object, "header_n", theme, "arm.header_n_format")
-  } else {
     NULL
+  )
+  tpl <- if (isFALSE(show_n) || !is.null(.page_by_opt(object))) {
+    NULL
+  } else {
+    fmt <- .chr1_opt(object, "header_n", theme, "arm.header_n_format")
+    if (isTRUE(show_n) || !is.null(fmt)) fmt %||% "(N={n})" else NULL
   }
   if (length(meta) == 0L && is.null(tpl)) {
     return(NULL)

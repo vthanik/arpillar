@@ -84,9 +84,11 @@ test_that("empty theme renders byte-identical to a theme carrying every engine d
     font_family = list(page = list(font_family = "mono")),
     font_size = list(page = list(font_size = 10)),
     width_mode = list(page = list(width_mode = "content")),
-    group_skip = list(layout = list(group_skip = TRUE)),
-    decimals_d = list(decimals = list(d = 1L))
+    group_skip = list(layout = list(group_skip = TRUE))
   )
+  # NB: no `decimals.d` strip case -- the base precision now defaults to each
+  # variable's OBSERVED precision (T-103), not a fixed 1, so `decimals.d = 1`
+  # is a real override, not a no-op equal to the empty theme.
 
   # Baseline: empty theme.
   baseline <- .render_with_theme(dir, con, obj, list(), "empty")
